@@ -91,14 +91,18 @@ MDRV_NODISCARD mdrv_status_t mdrv_i2c_bus_deinit(mdrv_i2c_bus_t *bus);
 /**
  * @brief Blocking write of @p len bytes to a device.
  *
+ * A non-zero `dev->timeout_ms` overrides the `timeout_ms` argument (including
+ * when the argument is MDRV_TIMEOUT_FOREVER). Blocking transfers never invoke
+ * the user callback and leave the bus idle on return; timeout_ms == 0 performs
+ * one non-blocking check and returns TIMEOUT if incomplete (STOP is issued).
+ *
  * @param bus        Initialised bus.
  * @param dev        Device descriptor.
  * @param buf        Data to write (const; not modified).
  * @param len        Byte count; 0 returns MDRV_OK without touching hardware.
  * @param timeout_ms 0 = non-blocking; MDRV_TIMEOUT_FOREVER = wait forever.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY, MDRV_ERR_NACK,
- *         MDRV_ERR_BUS, MDRV_ERR_OVERRUN, MDRV_ERR_TIMEOUT, MDRV_ERR_ABORTED,
- *         MDRV_ERR_DMA.
+ *         MDRV_ERR_BUS, MDRV_ERR_OVERRUN, MDRV_ERR_TIMEOUT, MDRV_ERR_DMA.
  * @note task-safe, not ISR-safe.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_i2c_write(mdrv_i2c_bus_t *bus, const mdrv_i2c_device_t *dev,
@@ -107,14 +111,18 @@ MDRV_NODISCARD mdrv_status_t mdrv_i2c_write(mdrv_i2c_bus_t *bus, const mdrv_i2c_
 /**
  * @brief Blocking read of @p len bytes from a device.
  *
+ * A non-zero `dev->timeout_ms` overrides the `timeout_ms` argument. Blocking
+ * transfers never invoke the user callback and leave the bus idle on return;
+ * timeout_ms == 0 performs one non-blocking check and returns TIMEOUT if
+ * incomplete (STOP is issued).
+ *
  * @param bus        Initialised bus.
  * @param dev        Device descriptor.
  * @param buf        Destination buffer.
  * @param len        Byte count; 0 returns MDRV_OK without touching hardware.
  * @param timeout_ms 0 = non-blocking; MDRV_TIMEOUT_FOREVER = wait forever.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY, MDRV_ERR_NACK,
- *         MDRV_ERR_BUS, MDRV_ERR_OVERRUN, MDRV_ERR_TIMEOUT, MDRV_ERR_ABORTED,
- *         MDRV_ERR_DMA.
+ *         MDRV_ERR_BUS, MDRV_ERR_OVERRUN, MDRV_ERR_TIMEOUT, MDRV_ERR_DMA.
  * @note task-safe, not ISR-safe.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_i2c_read(mdrv_i2c_bus_t *bus, const mdrv_i2c_device_t *dev,
@@ -124,7 +132,9 @@ MDRV_NODISCARD mdrv_status_t mdrv_i2c_read(mdrv_i2c_bus_t *bus, const mdrv_i2c_d
  * @brief Blocking combined write-then-read with a repeated START.
  *
  * Sends @p tx_len bytes (if any), issues a repeated START without a STOP, then
- * reads @p rx_len bytes and finishes with STOP.
+ * reads @p rx_len bytes and finishes with STOP. When exactly one length is
+ * zero the call is a plain read (tx_len == 0) or a plain write (rx_len == 0)
+ * with no repeated START. Both zero returns MDRV_OK without hardware access.
  *
  * @param bus        Initialised bus.
  * @param dev        Device descriptor.
@@ -152,7 +162,8 @@ MDRV_NODISCARD mdrv_status_t mdrv_i2c_write_read(mdrv_i2c_bus_t *bus,
  * @param len Byte count; 0 returns MDRV_OK and emits no callback.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY,
  *         MDRV_ERR_UNSUPPORTED (POLL mode).
- * @note task-safe, not ISR-safe.
+ * @note task-safe, not ISR-safe. Starting a new transfer from inside the
+ *       completion callback is not supported.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_i2c_write_async(mdrv_i2c_bus_t *bus,
                                                   const mdrv_i2c_device_t *dev, const uint8_t *buf,
@@ -176,9 +187,13 @@ MDRV_NODISCARD mdrv_status_t mdrv_i2c_read_async(mdrv_i2c_bus_t *bus,
 /**
  * @brief Abort the active asynchronous transfer.
  *
+ * Stops the hardware, issues STOP, clears flags and emits MDRV_EVENT_ABORTED
+ * once from the calling task context with interrupts masked. Returns MDRV_OK
+ * with no callback when nothing is active.
+ *
  * @param bus Handle.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE.
- * @note task-safe, not ISR-safe.
+ * @note task-safe, not ISR-safe, not reentrant.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_i2c_abort(mdrv_i2c_bus_t *bus);
 

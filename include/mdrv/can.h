@@ -32,7 +32,14 @@ typedef enum {
     MDRV_CAN_MODE_SILENT = 2    /**< Listen-only / silent mode. */
 } mdrv_can_mode_t;
 
-/** @brief CAN completion / receive callback (ISR context). */
+/**
+ * @brief CAN callback (ISR context).
+ *
+ * Events emitted: MDRV_EVENT_COMPLETE once per frame received by interrupt
+ * (the frame is read with @ref mdrv_can_receive or a port queue), and
+ * MDRV_EVENT_ERROR for bus-off / error-passive / error-warning notifications.
+ * MDRV_EVENT_ABORTED is never emitted (there is no CAN abort).
+ */
 typedef void (*mdrv_can_cb_t)(mdrv_can_t *c, mdrv_xfer_event_t ev, mdrv_status_t st, void *ctx);
 
 /** @brief A classic CAN 2.0 frame (11-bit or 29-bit identifier). */
@@ -97,6 +104,10 @@ MDRV_NODISCARD mdrv_status_t mdrv_can_deinit(mdrv_can_t *c);
  * @brief Queue a classic CAN frame for transmission.
  *
  * @param c     Initialised handle.
+ * When the controller is bus-off the call returns MDRV_ERR_BUS immediately
+ * (not TIMEOUT); the application must call @ref mdrv_can_recover unless
+ * `auto_bus_off` is set.
+ *
  * @param frame Frame to send.
  * @param timeout_ms 0 = non-blocking (return TIMEOUT if no mailbox is free);
  *        otherwise wait up to @p timeout_ms for a free mailbox.

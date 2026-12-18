@@ -8,6 +8,9 @@
  * - A zero-length transfer returns MDRV_OK without touching hardware.
  * - Async transfers borrow the caller's buffer until the terminal callback.
  * - Callbacks run in ISR context and fire exactly once per async transfer.
+ * - Blocking transfers never leave a background transfer behind and never call
+ *   the user callback; see @ref MDRV_TIMEOUT_NONBLOCKING.
+ * - Error precedence: ARG -> STATE -> BUSY -> UNSUPPORTED -> TIMEOUT -> HW -> ABORTED.
  */
 #ifndef MDRV_UART_H
 #define MDRV_UART_H
@@ -97,15 +100,19 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_deinit(mdrv_uart_t *u);
 /**
  * @brief Blocking write of @p len bytes.
  *
- * Uses the configured TX engine: POLL polls directly; IRQ/DMA start the async
- * path and wait for completion up to @p timeout_ms.
+ * Uses the configured TX engine: POLL polls directly; IRQ/DMA run the
+ * interrupt/DMA path internally and wait for completion up to @p timeout_ms.
+ * The user callback is not invoked and the handle is idle again when the call
+ * returns, including on TIMEOUT/error (hardware stopped, flags cleared).
+ * timeout_ms == 0 performs one non-blocking check and returns TIMEOUT if the
+ * transfer is not complete; the buffer is never accessed after return.
  *
  * @param u          Initialised handle.
  * @param buf        Data to send (not modified).
  * @param len        Byte count; 0 returns MDRV_OK without touching hardware.
  * @param timeout_ms 0 = non-blocking; MDRV_TIMEOUT_FOREVER = wait forever.
  * @return MDRV_OK, MDRV_ERR_ARG (NULL buf with len > 0), MDRV_ERR_STATE,
- *         MDRV_ERR_BUSY, MDRV_ERR_TIMEOUT, MDRV_ERR_ABORTED, MDRV_ERR_DMA.
+ *         MDRV_ERR_BUSY, MDRV_ERR_TIMEOUT, MDRV_ERR_DMA.
  * @note task-safe, not ISR-safe.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_uart_write(mdrv_uart_t *u, const uint8_t *buf, size_t len,
@@ -116,13 +123,19 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_write(mdrv_uart_t *u, const uint8_t *buf,
  *
  * In IRQ mode with an RX ring configured, bytes are taken from the ring first
  * and then received into the destination until @p len is satisfied.
+ * When an error flag (FRAMING/PARITY/OVERRUN) is set together with RXNE, the
+ * received byte is still read (to clear the flag) and delivered to @p buf; the
+ * call returns the error status for that byte after stopping. In IRQ-ring mode
+ * a byte received with an error flag is dropped from the ring and the error is
+ * reported to the callback as MDRV_EVENT_ERROR. Blocking reads never invoke the
+ * user callback; the handle is idle on return for every outcome.
  *
  * @param u          Initialised handle.
  * @param buf        Destination buffer.
  * @param len        Byte count; 0 returns MDRV_OK without touching hardware.
  * @param timeout_ms 0 = non-blocking; MDRV_TIMEOUT_FOREVER = wait forever.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY, MDRV_ERR_TIMEOUT,
- *         MDRV_ERR_FRAMING, MDRV_ERR_PARITY, MDRV_ERR_OVERRUN, MDRV_ERR_ABORTED.
+ *         MDRV_ERR_FRAMING, MDRV_ERR_PARITY, MDRV_ERR_OVERRUN.
  * @note task-safe, not ISR-safe.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_uart_read(mdrv_uart_t *u, uint8_t *buf, size_t len,
@@ -136,7 +149,8 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_read(mdrv_uart_t *u, uint8_t *buf, size_t
  * @param len Byte count; 0 returns MDRV_OK and emits no callback.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY,
  *         MDRV_ERR_UNSUPPORTED (POLL mode).
- * @note task-safe, not ISR-safe.
+ * @note task-safe, not ISR-safe. Starting a new transfer from inside the
+ *       completion callback is not supported.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_uart_write_async(mdrv_uart_t *u, const uint8_t *buf, size_t len);
 
@@ -157,11 +171,16 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_read_async(mdrv_uart_t *u, uint8_t *buf, 
  *
  * Stops hardware immediately, clears flags and emits MDRV_EVENT_ABORTED once
  * per active direction. If nothing is active returns MDRV_OK with no callback.
+ * ABORTED is emitted synchronously from the calling task context with the
+ * handle's interrupts masked (documented exception to the ISR-context rule);
+ * the callback must be ISR-safe. Calling abort/deinit from inside a callback
+ * is not supported. A blocking call in progress on the same handle is not
+ * affected by abort from another context (blocking calls are not reentrant).
  *
  * @param u   Handle.
  * @param dir Direction to abort (MDRV_DIR_TX, MDRV_DIR_RX or MDRV_DIR_BOTH).
  * @return MDRV_OK, MDRV_ERR_ARG (NULL or bad dir), MDRV_ERR_STATE.
- * @note task-safe, not ISR-safe.
+ * @note task-safe, not ISR-safe, not reentrant.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_uart_abort(mdrv_uart_t *u, mdrv_dir_t dir);
 

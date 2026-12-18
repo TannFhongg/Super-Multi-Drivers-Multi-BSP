@@ -54,13 +54,32 @@ typedef enum {
 /**
  * @brief `timeout_ms` value meaning "do not wait": one non-blocking check.
  *
- * The operation polls the hardware once; if it cannot complete immediately the
- * function returns @ref MDRV_ERR_TIMEOUT. Applies to every blocking transfer.
+ * Applies to every blocking transfer. The hardware is started and checked once
+ * without waiting; if the transfer is not complete the driver stops the
+ * hardware, clears flags and returns @ref MDRV_ERR_TIMEOUT. No transfer keeps
+ * running in the background after the call returns and the caller buffer is
+ * never referenced again.
  */
 #define MDRV_TIMEOUT_NONBLOCKING (0U)
 
-/** @brief `timeout_ms` value meaning "wait without a deadline" (discouraged). */
+/**
+ * @brief `timeout_ms` value meaning "wait without a deadline" (discouraged).
+ *
+ * Explicit caller opt-in only; every internal hardware wait is otherwise
+ * bounded by the `timeout_ms` passed to the API. Never use it in ISR context.
+ */
 #define MDRV_TIMEOUT_FOREVER (0xFFFFFFFFU)
+
+/**
+ * @brief Blocking-API buffer lifetime rule (all blocking transfer functions).
+ *
+ * Blocking transfers (`mdrv_*_write/read/transfer/write_read`) never leave a
+ * background transfer behind: on @ref MDRV_ERR_TIMEOUT or any error the driver
+ * stops the hardware, clears flags and returns the handle to idle before the
+ * call returns. The caller buffer is not accessed after the function returns,
+ * for any `timeout_ms` including @ref MDRV_TIMEOUT_NONBLOCKING. Blocking calls
+ * never invoke the user callback; they consume completion internally.
+ */
 
 MDRV_EXTERN_C_END
 

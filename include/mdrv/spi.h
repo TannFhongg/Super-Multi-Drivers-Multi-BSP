@@ -69,7 +69,10 @@ typedef struct {
 
 /**
  * @brief Chip-select hook. `assert` true pulls CS low (selects the device).
- * Runs in task or ISR context depending on the transfer engine.
+ *
+ * POLL transfers call it in task context. IRQ/DMA transfers call it from the
+ * task at start and from the ISR at completion, error or abort, so the hook
+ * must be ISR-safe when the bus uses IRQ/DMA.
  */
 typedef void (*mdrv_spi_cs_hook_t)(mdrv_spi_bus_t *bus, bool assert, void *ctx);
 
@@ -115,14 +118,21 @@ MDRV_NODISCARD mdrv_status_t mdrv_spi_bus_deinit(mdrv_spi_bus_t *bus);
 /**
  * @brief Blocking full-duplex transfer.
  *
+ * `len` is always a byte count. With 16-bit frames `len` must be even (else
+ * MDRV_ERR_ARG). Frame sizes other than 8 and 16 are MDRV_ERR_UNSUPPORTED in
+ * v0.1. CS is asserted before the first frame and always released before the
+ * function returns (also on timeout/error). Blocking transfers never invoke the
+ * user callback and leave the bus idle on return; timeout_ms == 0 performs one
+ * non-blocking check and returns TIMEOUT if incomplete.
+ *
  * @param bus        Initialised bus.
  * @param dev        Device descriptor (CS asserted around the transfer).
  * @param tx         Bytes to transmit; NULL sends dummy frames.
  * @param rx         Bytes received; NULL discards.
  * @param len        Number of bytes; 0 returns MDRV_OK without touching hardware.
  * @param timeout_ms 0 = non-blocking; MDRV_TIMEOUT_FOREVER = wait forever.
- * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY, MDRV_ERR_TIMEOUT,
- *         MDRV_ERR_OVERRUN, MDRV_ERR_ABORTED, MDRV_ERR_DMA.
+ * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY,
+ *         MDRV_ERR_UNSUPPORTED, MDRV_ERR_TIMEOUT, MDRV_ERR_OVERRUN, MDRV_ERR_DMA.
  * @note task-safe, not ISR-safe.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_spi_transfer(mdrv_spi_bus_t *bus,
@@ -142,7 +152,8 @@ MDRV_NODISCARD mdrv_status_t mdrv_spi_transfer(mdrv_spi_bus_t *bus,
  * @param len Number of bytes; 0 returns MDRV_OK and emits no callback.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY,
  *         MDRV_ERR_UNSUPPORTED (POLL mode).
- * @note task-safe, not ISR-safe.
+ * @note task-safe, not ISR-safe. Starting a new transfer from inside the
+ *       completion callback is not supported.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_spi_transfer_async(mdrv_spi_bus_t *bus,
                                                      const mdrv_spi_device_t *dev,
@@ -151,9 +162,13 @@ MDRV_NODISCARD mdrv_status_t mdrv_spi_transfer_async(mdrv_spi_bus_t *bus,
 /**
  * @brief Abort the active asynchronous transfer.
  *
+ * Stops the hardware, releases CS, clears flags and emits MDRV_EVENT_ABORTED
+ * once from the calling task context with interrupts masked. Returns MDRV_OK
+ * with no callback when nothing is active.
+ *
  * @param bus Handle.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE.
- * @note task-safe, not ISR-safe.
+ * @note task-safe, not ISR-safe, not reentrant.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_spi_abort(mdrv_spi_bus_t *bus);
 

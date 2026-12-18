@@ -10,6 +10,7 @@
 #define MDRV_BOARD_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "mdrv/caps.h"
@@ -99,6 +100,34 @@ void board_pinmux(mdrv_periph_t p, uint8_t instance);
  * @note ISR-safe, task-safe, reentrant.
  */
 void board_led(board_led_t led, bool on);
+
+/**
+ * @brief Early boot hook called by `Reset_Handler` before `.data`/`.bss` setup.
+ *
+ * H743 only: programs the PWR_CR3 supply configuration (LDO) and waits for
+ * ACTVOSRDY so that RAM writes are permitted (RM0433 §6.4.2, §6.8.4). On F1/F4
+ * it is an empty inline. Must not touch RAM or depend on initialised data.
+ *
+ * @note task-safe (called once at reset with interrupts masked), not ISR-safe.
+ */
+void board_early_init(void);
+
+/**
+ * @brief Check whether a memory range may be used as a DMA1/DMA2 buffer.
+ *
+ * Board-specific memory-map rule used by @ref mdrv_dma_buf_check:
+ * - F1/F4: any range inside on-chip SRAM is accepted (no alignment rule).
+ * - H743: the range must be 32-byte aligned and lie in AXI SRAM
+ *   (0x24000000..0x2407FFFF) or D2 SRAM1/2/3 (0x30000000..0x30047FFF);
+ *   DTCM, ITCM and SRAM4 are rejected for DMA1/DMA2. `.dma_buffer` is placed in
+ *   D2 SRAM1 and mapped non-cacheable by the MPU in @ref board_init.
+ *
+ * @param addr Start address.
+ * @param len  Length in bytes.
+ * @return `true` when the range is DMA-reachable and correctly aligned.
+ * @note ISR-safe, task-safe, reentrant.
+ */
+bool board_dma_addr_ok(const void *addr, size_t len);
 
 /**
  * @brief Bus-recovery hook for I2C: emit 9 SCL pulses then a STOP condition.

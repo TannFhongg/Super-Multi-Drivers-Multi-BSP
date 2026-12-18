@@ -1,0 +1,152 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base-cross",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/toolchain-arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MDRV_WERROR": "ON"
+      }
+    },
+    {
+      "name": "base-debug",
+      "hidden": true,
+      "inherits": "base-cross",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_FLAGS_DEBUG": "-Og -g3 -fno-omit-frame-pointer"
+      }
+    },
+    {
+      "name": "base-release",
+      "hidden": true,
+      "inherits": "base-cross",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_FLAGS_RELEASE": "-O2 -g -DNDEBUG"
+      }
+    },
+    {
+      "name": "bluepill-debug",
+      "displayName": "BluePill (F103C8T6) Debug",
+      "inherits": "base-debug",
+      "cacheVariables": { "MDRV_BOARD": "bluepill" }
+    },
+    {
+      "name": "bluepill-release",
+      "displayName": "BluePill (F103C8T6) Release",
+      "inherits": "base-release",
+      "cacheVariables": { "MDRV_BOARD": "bluepill" }
+    },
+    {
+      "name": "blackpill-debug",
+      "displayName": "BlackPill (F411CEU6) Debug",
+      "inherits": "base-debug",
+      "cacheVariables": { "MDRV_BOARD": "blackpill" }
+    },
+    {
+      "name": "blackpill-release",
+      "displayName": "BlackPill (F411CEU6) Release",
+      "inherits": "base-release",
+      "cacheVariables": { "MDRV_BOARD": "blackpill" }
+    },
+    {
+      "name": "h743-debug",
+      "displayName": "H743VIT6 Debug",
+      "inherits": "base-debug",
+      "cacheVariables": { "MDRV_BOARD": "h743vit6" }
+    },
+    {
+      "name": "h743-release",
+      "displayName": "H743VIT6 Release",
+      "inherits": "base-release",
+      "cacheVariables": { "MDRV_BOARD": "h743vit6" }
+    },
+    {
+      "name": "host-test",
+      "displayName": "Host tests (native GCC/Clang + CTest)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MDRV_BUILD_TESTS": "ON",
+        "MDRV_BUILD_SKELETON": "OFF",
+        "MDRV_WERROR": "ON"
+      }
+    },
+    {
+      "name": "host-test-asan",
+      "displayName": "Host tests with ASan + UBSan",
+      "inherits": "host-test",
+      "cacheVariables": {
+        "MDRV_ENABLE_SANITIZERS": "ON"
+      }
+    },
+    {
+      "name": "host-test-coverage",
+      "displayName": "Host tests with gcov coverage",
+      "inherits": "host-test",
+      "cacheVariables": {
+        "MDRV_ENABLE_COVERAGE": "ON"
+      }
+    },
+    {
+      "name": "ci",
+      "displayName": "CI host tests + firmware presets",
+      "inherits": "host-test",
+      "cacheVariables": {
+        "MDRV_WERROR": "ON",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "bluepill-debug", "configurePreset": "bluepill-debug" },
+    { "name": "bluepill-release", "configurePreset": "bluepill-release" },
+    { "name": "blackpill-debug", "configurePreset": "blackpill-debug" },
+    { "name": "blackpill-release", "configurePreset": "blackpill-release" },
+    { "name": "h743-debug", "configurePreset": "h743-debug" },
+    { "name": "h743-release", "configurePreset": "h743-release" },
+    { "name": "host-test", "configurePreset": "host-test" },
+    { "name": "host-test-asan", "configurePreset": "host-test-asan" },
+    { "name": "host-test-coverage", "configurePreset": "host-test-coverage" },
+    { "name": "ci", "configurePreset": "ci" }
+  ],
+  "testPresets": [
+    {
+      "name": "host-test",
+      "configurePreset": "host-test",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    {
+      "name": "host-test-asan",
+      "configurePreset": "host-test-asan",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    {
+      "name": "host-test-coverage",
+      "configurePreset": "host-test-coverage",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    },
+    {
+      "name": "ci",
+      "configurePreset": "ci",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error", "stopOnFailure": false }
+    }
+  ]
+}

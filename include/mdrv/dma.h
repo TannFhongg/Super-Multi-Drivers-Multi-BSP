@@ -56,6 +56,12 @@ typedef enum {
 /**
  * @brief DMA channel configuration.
  *
+ * One `mdrv_dma_t` is initialised per transfer direction: the application
+ * creates a TX handle and an RX handle, each with its own channel/stream and
+ * request line. A peripheral driver bound to `tx_dma`/`rx_dma` uses the claimed
+ * channel as-is and programs only memory address and count per transfer; it
+ * never rewrites @c channel or @c request.
+ *
  * @c channel and @c request have family-specific meanings:
  * - F1: @c channel is 1..7 (fixed mapping, no DMAMUX); @c request is ignored.
  * - F4: @c channel is the stream 0..7; @c request is the CHSEL value 0..7.
@@ -72,10 +78,13 @@ typedef struct {
     void *cb_ctx;             /**< Opaque pointer passed to @c cb. */
 } mdrv_dma_config_t;
 
-/** @brief Default configuration: DMA1 stream 0, 8-bit, medium priority, no callback. */
+/**
+ * @brief Default configuration: DMA1 channel/stream 1, 8-bit, medium priority, no callback.
+ * On F1 channel 1 is valid (1..7); on F4/H7 it selects stream 1.
+ */
 #define MDRV_DMA_CONFIG_DEFAULT                                                                \
     {                                                                                          \
-        .ctrl = MDRV_DMA1, .channel = 0U, .request = 0U, .width = MDRV_DMA_WIDTH_8,            \
+        .ctrl = MDRV_DMA1, .channel = 1U, .request = 0U, .width = MDRV_DMA_WIDTH_8,            \
         .priority = MDRV_DMA_PRIO_MEDIUM, .circular = false, .cb = NULL, .cb_ctx = NULL        \
     }
 
@@ -155,13 +164,17 @@ bool mdrv_dma_is_busy(const mdrv_dma_t *d);
 /**
  * @brief Check that a buffer is usable for DMA on this board.
  *
- * Verifies that the range lies in a DMA-reachable, non-cacheable-by-MPU memory
- * region (H7: not DTCM/ITCM, and not SRAM4 for DMA1/DMA2) and is 32-byte
- * aligned when the family requires it. On F1/F4 any SRAM range is accepted.
+ * Rule (delegated to `board_dma_addr_ok`):
+ * - F1/F4: any range inside on-chip SRAM is accepted; no alignment rule.
+ * - H743: the range must be 32-byte aligned and lie in AXI SRAM or D2
+ *   SRAM1/2/3. DTCM, ITCM and SRAM4 are rejected for DMA1/DMA2.
+ * `.dma_buffer` (`MDRV_DMA_BUFFER`) is the recommended region; any SRAM range
+ * that passes the board rule is accepted, not only `.dma_buffer`.
  *
  * @param addr Start address.
- * @param len  Length in bytes.
- * @return MDRV_OK or MDRV_ERR_ARG (NULL, zero length, wrap, or not DMA-able).
+ * @param len  Length in bytes (must be > 0).
+ * @return MDRV_OK or MDRV_ERR_ARG (NULL, zero length, address wrap, or the
+ *         range is not DMA-reachable/aligned per the board rule).
  * @note ISR-safe, task-safe, reentrant.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_dma_buf_check(const void *addr, size_t len);
@@ -169,7 +182,9 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_buf_check(const void *addr, size_t len);
 /**
  * @brief Clean the D-cache for a TX buffer before starting DMA.
  *
- * No-op on F1/F4. On H7 aligns the range to 32-byte cache lines and cleans.
+ * No-op on F1/F4. On H7 cleans the 32-byte cache lines covering the range
+ * (the range may be unaligned and may lie in any SRAM; calling it on a
+ * non-cacheable `.dma_buffer` range is harmless and allowed).
  *
  * @param addr Start address (may be unaligned; rounded down to a cache line).
  * @param len  Length in bytes.
@@ -180,7 +195,9 @@ void mdrv_dma_cache_clean(const void *addr, size_t len);
 /**
  * @brief Invalidate the D-cache for an RX buffer after DMA completes.
  *
- * No-op on F1/F4. On H7 aligns the range to 32-byte cache lines and invalidates.
+ * No-op on F1/F4. On H7 invalidates the 32-byte cache lines covering the range
+ * (the range may be unaligned and may lie in any SRAM; calling it on a
+ * non-cacheable `.dma_buffer` range is harmless and allowed).
  *
  * @param addr Start address (may be unaligned; rounded down to a cache line).
  * @param len  Length in bytes.
