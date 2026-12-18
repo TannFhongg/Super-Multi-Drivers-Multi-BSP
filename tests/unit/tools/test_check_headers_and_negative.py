@@ -464,7 +464,7 @@ def test_check_headers_checks_generated_caps_double_include_standalone(
     assert any("caps.h" in r.target and not r.passed for r in results)
 
 
-def test_ctest_per_family_headers_and_missing_or_shadowed_caps_cmake(tmp_path: Path) -> None:
+def _resolve_cmake_tools() -> tuple[str, str, str, str, str] | None:
     cmake_bin = shutil.which("cmake")
     ctest_bin = shutil.which("ctest")
     ninja_bin = shutil.which("ninja")
@@ -479,7 +479,15 @@ def test_ctest_per_family_headers_and_missing_or_shadowed_caps_cmake(tmp_path: P
         or cc_bin is None
         or cxx_bin is None
     ):
+        return None
+    return (cmake_bin, ctest_bin, ninja_bin, cc_bin, cxx_bin)
+
+
+def test_ctest_per_family_headers_and_missing_or_shadowed_caps_cmake(tmp_path: Path) -> None:
+    tools = _resolve_cmake_tools()
+    if tools is None:
         return
+    cmake_bin, ctest_bin, _ninja_bin, cc_bin, cxx_bin = tools
 
     real_root = Path(__file__).resolve().parents[3]
     repo = tmp_path / "synth"
@@ -615,3 +623,146 @@ def test_ctest_per_family_headers_and_missing_or_shadowed_caps_cmake(tmp_path: P
         check=False,
     )
     assert cfg_shadow.returncode != 0
+
+
+def test_mdrv_add_port_test_family_macros_and_errors(tmp_path: Path) -> None:
+    tools = _resolve_cmake_tools()
+    if tools is None:
+        return
+    cmake_bin, ctest_bin, _ninja_bin, cc_bin, _cxx_bin = tools
+
+    real_root = Path(__file__).resolve().parents[3]
+    probe_dir = tmp_path / "port_probes"
+    probe_dir.mkdir(parents=True)
+    for fam in ("F1", "F4", "H7"):
+        others = [o for o in ("F1", "F4", "H7") if o != fam]
+        (probe_dir / f"probe_{fam.lower()}.c").write_text(
+            f'#include "mdrv_host_hooks.h"\n'
+            f'#include "mdrv_test.h"\n'
+            f"#if !defined(MDRV_FAMILY_{fam}) || (MDRV_FAMILY_{fam} != 1)\n"
+            f'#error "Missing MDRV_FAMILY_{fam}"\n'
+            f"#endif\n"
+            f"#if !defined(MDRV_HOST_TEST) || (MDRV_HOST_TEST != 1)\n"
+            f'#error "Missing MDRV_HOST_TEST"\n'
+            f"#endif\n"
+            f"#if defined(MDRV_FAMILY_{others[0]}) || defined(MDRV_FAMILY_{others[1]})\n"
+            f'#error "Unexpected sibling family macro"\n'
+            f"#endif\n"
+            f"static void test_family_macro(void) {{\n"
+            f"    mdrv_host_hooks_reset();\n"
+            f"    mdrv_host_nvic_enable_irq(1U);\n"
+            f"    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_host_hooks_total_count());\n"
+            f"}}\n"
+            f"int main(void) {{\n"
+            f"    const mdrv_test_case_t cases[] = {{{{\"family_macro\", test_family_macro}}}};\n"
+            f"    return mdrv_test_run_all(cases, 1U, \"probe_{fam.lower()}\");\n"
+            f"}}\n",
+            encoding="utf-8",
+        )
+
+    caps_args: list[str] = []
+    for fam in ("f1", "f4", "h7"):
+        cdir = tmp_path / f"caps_{fam}"
+        (cdir / "mdrv").mkdir(parents=True)
+        (cdir / "mdrv" / "caps.h").write_text(
+            "#ifndef MDRV_CAPS_H\n#define MDRV_CAPS_H\n#endif\n",
+            encoding="utf-8",
+        )
+        caps_args.append(f"-DMDRV_CAPS_{fam.upper()}_INCLUDE_DIR={cdir.as_posix()}")
+
+    driver_dir = tmp_path / "cmake_driver"
+    driver_dir.mkdir(parents=True)
+    cmakelists = driver_dir / "CMakeLists.txt"
+    base_cmake = (
+        "cmake_minimum_required(VERSION 3.25)\n"
+        "project(mdrv_port_helper_test LANGUAGES C)\n"
+        "set(CMAKE_C_STANDARD 11)\nset(CMAKE_C_STANDARD_REQUIRED ON)\n"
+        "set(CMAKE_C_EXTENSIONS OFF)\n"
+        f'include("{real_root.as_posix()}/cmake/warnings.cmake")\n'
+        "enable_testing()\ninclude(CTest)\n"
+        f'add_subdirectory("{ (real_root / "tests").as_posix() }" tests_build)\n'
+        f'mdrv_add_port_test(probe_f1 f1 SOURCES "{ (probe_dir / "probe_f1.c").as_posix() }")\n'
+        f'mdrv_add_port_test(probe_f4 F4 SOURCES "{ (probe_dir / "probe_f4.c").as_posix() }")\n'
+        f'mdrv_add_port_test(probe_h7 h7 SOURCES "{ (probe_dir / "probe_h7.c").as_posix() }")\n'
+    )
+    cmakelists.write_text(base_cmake, encoding="utf-8")
+
+    bdir = tmp_path / "build_ok"
+    subprocess.run(
+        [
+            cmake_bin,
+            "-S",
+            str(driver_dir),
+            "-B",
+            str(bdir),
+            "-G",
+            "Ninja",
+            f"-DCMAKE_C_COMPILER={cc_bin}",
+            *caps_args,
+        ],
+        check=True,
+    )
+    subprocess.run(
+        [cmake_bin, "--build", str(bdir), "--target", "probe_f1", "probe_f4", "probe_h7"],
+        check=True,
+    )
+    ctest_res = subprocess.run(
+        [
+            ctest_bin,
+            "--test-dir",
+            str(bdir),
+            "--output-on-failure",
+            "--no-tests=error",
+            "-R",
+            "^probe_(f1|f4|h7)$",
+        ],
+        check=False,
+    )
+    assert ctest_res.returncode == 0
+
+    # Invalid family must fail configure loudly
+    bad_dir = tmp_path / "cmake_bad_fam"
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "CMakeLists.txt").write_text(
+        base_cmake
+        + f'mdrv_add_port_test(probe_bad F2 SOURCES "{ (probe_dir / "probe_f1.c").as_posix() }")\n',
+        encoding="utf-8",
+    )
+    bad_res = subprocess.run(
+        [
+            cmake_bin,
+            "-S",
+            str(bad_dir),
+            "-B",
+            str(tmp_path / "build_bad_fam"),
+            "-G",
+            "Ninja",
+            f"-DCMAKE_C_COMPILER={cc_bin}",
+            *caps_args,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_res.returncode != 0
+    assert "unsupported family" in bad_res.stderr.lower()
+
+    # Nonexistent MDRV_PORT_COMMON_DIR must fail configure loudly
+    bad_port_res = subprocess.run(
+        [
+            cmake_bin,
+            "-S",
+            str(real_root / "tests"),
+            "-B",
+            str(tmp_path / "build_bad_port"),
+            "-G",
+            "Ninja",
+            f"-DCMAKE_C_COMPILER={cc_bin}",
+            f"-DMDRV_PORT_COMMON_DIR={(tmp_path / 'missing_port_common').as_posix()}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_port_res.returncode != 0
+    assert "MDRV_PORT_COMMON_DIR" in bad_port_res.stderr

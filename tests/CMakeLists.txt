@@ -39,6 +39,13 @@ set(MDRV_CAPS_F4_INCLUDE_DIR "" CACHE PATH
 set(MDRV_CAPS_H7_INCLUDE_DIR "" CACHE PATH
     "Per-family generated include dir providing H7 mdrv/caps.h")
 
+set(_mdrv_default_port_common_dir "")
+if(EXISTS "${MDRV_REPO_ROOT}/src/port/common/reg.h")
+    set(_mdrv_default_port_common_dir "${MDRV_REPO_ROOT}/src/port/common")
+endif()
+set(MDRV_PORT_COMMON_DIR "${_mdrv_default_port_common_dir}" CACHE PATH
+    "Optional path to A2 src/port/common headers for host register/port tests")
+
 add_library(mdrv_test_support STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/support/mdrv_test.c"
 )
@@ -50,6 +57,7 @@ target_link_libraries(mdrv_test_support PUBLIC mdrv_warnings)
 
 add_library(mdrv_reg_shim STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/mdrv_reg_shim.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/mdrv_host_hooks.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/mocks/port/fake_port_common.c"
 )
 target_include_directories(mdrv_reg_shim PUBLIC
@@ -60,9 +68,15 @@ target_compile_definitions(mdrv_reg_shim PUBLIC MDRV_HOST_TEST=1)
 target_link_libraries(mdrv_reg_shim PUBLIC mdrv_warnings)
 
 function(mdrv_add_host_test target_name)
-    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS" ${ARGN})
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
     add_executable(${target_name} ${ARG_SOURCES})
-    target_compile_definitions(${target_name} PRIVATE MDRV_HOST_TEST=1)
+    target_compile_definitions(${target_name} PRIVATE
+        MDRV_HOST_TEST=1
+        ${ARG_DEFINES}
+    )
+    if(ARG_INCLUDES)
+        target_include_directories(${target_name} PRIVATE ${ARG_INCLUDES})
+    endif()
     target_link_libraries(${target_name} PRIVATE
         mdrv_test_support
         mdrv_reg_shim
@@ -77,6 +91,32 @@ function(mdrv_add_host_test target_name)
     endif()
     add_test(NAME ${target_name} COMMAND ${target_name})
     set_tests_properties(${target_name} PROPERTIES TIMEOUT 30)
+endfunction()
+
+function(mdrv_add_port_test target_name family)
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
+    string(TOUPPER "${family}" _fam_up)
+    if(NOT _fam_up MATCHES "^(F1|F4|H7)$")
+        message(FATAL_ERROR
+            "mdrv_add_port_test(${target_name}): unsupported family '${family}'; "
+            "expected F1, F4, or H7.")
+    endif()
+    if(NOT ARG_SOURCES)
+        message(FATAL_ERROR
+            "mdrv_add_port_test(${target_name}): SOURCES is required.")
+    endif()
+
+    set(_port_includes ${ARG_INCLUDES})
+    if(MDRV_PORT_COMMON_DIR AND IS_DIRECTORY "${MDRV_PORT_COMMON_DIR}")
+        list(APPEND _port_includes "${MDRV_PORT_COMMON_DIR}")
+    endif()
+
+    mdrv_add_host_test(${target_name}
+        SOURCES ${ARG_SOURCES}
+        LIBS ${ARG_LIBS}
+        INCLUDES ${_port_includes}
+        DEFINES "MDRV_FAMILY_${_fam_up}=1" "MDRV_HOST_TEST=1" ${ARG_DEFINES}
+    )
 endfunction()
 
 # Self-tests validating test harness + register shim + fake queue under strict C11 and C++17
@@ -98,6 +138,53 @@ if(CMAKE_CXX_COMPILER_LOADED)
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
     )
+endif()
+
+mdrv_add_host_test(test_host_hooks_c11
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/test_host_hooks.c"
+)
+set_target_properties(test_host_hooks_c11 PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+)
+
+if(CMAKE_CXX_COMPILER_LOADED)
+    mdrv_add_host_test(test_host_hooks_cpp17
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/test_host_hooks_cpp17.cpp"
+    )
+    set_target_properties(test_host_hooks_cpp17 PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+endif()
+
+if(MDRV_PORT_COMMON_DIR)
+    if(NOT EXISTS "${MDRV_PORT_COMMON_DIR}/reg.h")
+        message(FATAL_ERROR
+            "MDRV_PORT_COMMON_DIR does not contain reg.h: ${MDRV_PORT_COMMON_DIR}")
+    endif()
+
+    mdrv_add_port_test(test_port_common_reg_c11 F1
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/test_port_common_reg.c"
+    )
+    set_target_properties(test_port_common_reg_c11 PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+        C_EXTENSIONS OFF
+    )
+
+    if(CMAKE_CXX_COMPILER_LOADED)
+        mdrv_add_port_test(test_port_common_reg_cpp17 F1
+            SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/test_port_common_reg_cpp17.cpp"
+        )
+        set_target_properties(test_port_common_reg_cpp17 PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+        )
+    endif()
 endif()
 
 # Register static negative-compile and independent per-family header checks wired to

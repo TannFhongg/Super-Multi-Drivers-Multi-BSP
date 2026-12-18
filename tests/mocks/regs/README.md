@@ -16,3 +16,11 @@ register-level port testing (`src/port/<family>/*.c`) and static analysis under
    peripheral registers to host RAM blocks.
 3. Under `MDRV_HOST_TEST=1`, `reg.h` delegates to `mdrv_reg_shim_*` to log
    ordered accesses and trigger optional read/write hardware simulation hooks.
+4. Under `MDRV_HOST_TEST=1`, `nvic.h` and `cache.h` delegate to the recording
+   hooks in `mdrv_host_hooks.h/.c` (linked directly into `mdrv_reg_shim`),
+   capturing per-operation counters, last NVIC/cache call metadata, cache address
+   ranges, and ordered call sequences (`mdrv_host_hooks_reset()` between cases).
+5. Host port test targets that consume `rcc_periph.h` or `src/port/<family>/*.c`
+   should be registered with `mdrv_add_port_test(target_name family ...)` in
+   `tests/CMakeLists.txt` so `MDRV_FAMILY_<FAM>=1` and `MDRV_HOST_TEST=1` are
+   applied uniformly.
