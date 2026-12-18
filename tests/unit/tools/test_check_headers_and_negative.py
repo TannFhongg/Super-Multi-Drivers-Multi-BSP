@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -317,3 +318,300 @@ def test_negative_compile_rejects_generic_expect_and_missing_header_without_pres
     code_pre, res_pre = run_negative_compile_tests(fake_repo, pre_skeleton=True)
     assert code_pre == EXIT_OK
     assert res_pre[0].status == "skipped"
+
+
+def _create_all_family_caps(
+    fake_repo: Path,
+    tmp_path: Path,
+    broken_fam: str | None = None,
+    broken_snippet: str = "",
+) -> dict[str, Path]:
+    (fake_repo / "include" / "mdrv" / "uart.h").write_text(
+        '#ifndef MDRV_UART_H\n#define MDRV_UART_H\n#include "mdrv/caps.h"\n#endif\n',
+        encoding="utf-8",
+    )
+    (fake_repo / "include" / "mdrv" / "can.h").write_text(
+        '#ifndef MDRV_CAN_H\n#define MDRV_CAN_H\n#include "mdrv/caps.h"\n#endif\n',
+        encoding="utf-8",
+    )
+    dirs: dict[str, Path] = {}
+    for fam in ("f1", "f4", "h7"):
+        d = tmp_path / f"caps_{fam}"
+        (d / "mdrv").mkdir(parents=True, exist_ok=True)
+        has_can = 0 if fam == "f4" else 1
+        base_caps = (
+            "#ifndef MDRV_CAPS_H\n"
+            "#define MDRV_CAPS_H\n"
+            f"#define MDRV_HAS_CAN {has_can}\n"
+            "typedef enum { MDRV_UART1 = 0 } mdrv_uart_id_t;\n"
+            + ("typedef enum { MDRV_CAN1 = 0 } mdrv_can_id_t;\n" if has_can else "")
+            + "#endif\n"
+        )
+        content = broken_snippet if fam == broken_fam else base_caps
+        (d / "mdrv" / "caps.h").write_text(content, encoding="utf-8")
+        dirs[fam] = d
+    return dirs
+
+
+@pytest.mark.parametrize("broken_fam", ["f1", "f4", "h7"])
+def test_check_headers_per_family_fails_independently(
+    fake_repo: Path,
+    tmp_path: Path,
+    broken_fam: str,
+) -> None:
+    dirs = _create_all_family_caps(
+        fake_repo,
+        tmp_path,
+        broken_fam=broken_fam,
+        broken_snippet=f"#error only_{broken_fam}_has_broken_header\n",
+    )
+    for fam, d in dirs.items():
+        code, _res = check_headers(
+            fake_repo,
+            include_root=fake_repo / "include",
+            extra_includes=[d],
+            defines=[f"MDRV_FAMILY_{fam.upper()}=1"],
+        )
+        if fam == broken_fam:
+            assert code == EXIT_FAIL
+        else:
+            assert code == EXIT_OK
+
+
+@pytest.mark.parametrize("broken_fam", ["f1", "f4", "h7"])
+def test_check_headers_cpp_only_breakage_in_generated_caps_fails(
+    fake_repo: Path,
+    tmp_path: Path,
+    broken_fam: str,
+) -> None:
+    cpp_only_broken = (
+        "#ifndef MDRV_CAPS_H\n"
+        "#define MDRV_CAPS_H\n"
+        "#ifdef __cplusplus\n"
+        f"#error {broken_fam}_cpp_only_breakage\n"
+        "#endif\n"
+        "#define MDRV_HAS_CAN 1\n"
+        "#endif\n"
+    )
+    dirs = _create_all_family_caps(
+        fake_repo,
+        tmp_path,
+        broken_fam=broken_fam,
+        broken_snippet=cpp_only_broken,
+    )
+    for fam, d in dirs.items():
+        code, results = check_headers(
+            fake_repo,
+            include_root=fake_repo / "include",
+            extra_includes=[d],
+            defines=[f"MDRV_FAMILY_{fam.upper()}=1"],
+        )
+        if fam == broken_fam:
+            assert code == EXIT_FAIL
+            cpp_fails = [r for r in results if r.lang == "c++17" and not r.passed]
+            assert cpp_fails
+        else:
+            assert code == EXIT_OK
+
+
+def test_check_headers_and_neg_reject_generic_caps_shadowing(
+    fake_repo: Path,
+    tmp_path: Path,
+) -> None:
+    dirs = _create_all_family_caps(fake_repo, tmp_path)
+    (fake_repo / "include" / "mdrv" / "caps.h").write_text(
+        "#ifndef MDRV_CAPS_H\n#define MDRV_CAPS_H\n#define MDRV_HAS_CAN 1\n#endif\n",
+        encoding="utf-8",
+    )
+    code_hdr, res_hdr = check_headers(
+        fake_repo,
+        include_root=fake_repo / "include",
+        extra_includes=[dirs["h7"]],
+    )
+    assert code_hdr == EXIT_FAIL
+    assert any(r.lang == "shadow" and not r.passed for r in res_hdr)
+
+    _copy_real_negative_suite(fake_repo / "tests" / "static" / "negative")
+    code_neg, _ = run_negative_compile_tests(
+        fake_repo,
+        family_includes=dirs,
+        pre_skeleton=False,
+    )
+    assert code_neg == EXIT_ERROR
+
+
+def test_check_headers_checks_generated_caps_double_include_standalone(
+    fake_repo: Path,
+    tmp_path: Path,
+) -> None:
+    # Public header does NOT include caps.h; unguarded caps.h must still fail double-include
+    (fake_repo / "include" / "mdrv" / "status.h").write_text(
+        "#ifndef MDRV_STATUS_H\n#define MDRV_STATUS_H\ntypedef int mdrv_st_t;\n#endif\n",
+        encoding="utf-8",
+    )
+    gen_inc = tmp_path / "gen_caps"
+    (gen_inc / "mdrv").mkdir(parents=True)
+    (gen_inc / "mdrv" / "caps.h").write_text(
+        "/* Missing include guard */\ntypedef struct { int v; } mdrv_caps_dup_t;\n",
+        encoding="utf-8",
+    )
+    code, results = check_headers(
+        fake_repo,
+        include_root=fake_repo / "include",
+        extra_includes=[gen_inc],
+    )
+    assert code == EXIT_FAIL
+    assert any("caps.h" in r.target and not r.passed for r in results)
+
+
+def test_ctest_per_family_headers_and_missing_or_shadowed_caps_cmake(tmp_path: Path) -> None:
+    cmake_bin = shutil.which("cmake")
+    ctest_bin = shutil.which("ctest")
+    ninja_bin = shutil.which("ninja")
+    msys_gcc = Path("C:/msys64/ucrt64/bin/gcc.exe")
+    msys_gxx = Path("C:/msys64/ucrt64/bin/g++.exe")
+    cc_bin = str(msys_gcc) if msys_gcc.is_file() else shutil.which("gcc")
+    cxx_bin = str(msys_gxx) if msys_gxx.is_file() else shutil.which("g++")
+    if (
+        cmake_bin is None
+        or ctest_bin is None
+        or ninja_bin is None
+        or cc_bin is None
+        or cxx_bin is None
+    ):
+        return
+
+    real_root = Path(__file__).resolve().parents[3]
+    repo = tmp_path / "synth"
+    for sub in ("cmake", "ci", "tools", "tests"):
+        shutil.copytree(real_root / sub, repo / sub)
+    (repo / "include" / "mdrv").mkdir(parents=True)
+    (repo / "include" / "mdrv" / "uart.h").write_text(
+        '#ifndef MDRV_UART_H\n#define MDRV_UART_H\n#include "mdrv/caps.h"\n#endif\n',
+        encoding="utf-8",
+    )
+    (repo / "include" / "mdrv" / "can.h").write_text(
+        '#ifndef MDRV_CAN_H\n#define MDRV_CAN_H\n#include "mdrv/caps.h"\n#endif\n',
+        encoding="utf-8",
+    )
+    caps_dirs = _create_all_family_caps(repo, tmp_path / "caps_root")
+    (repo / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.25)\n"
+        "project(mdrv_ctest_integ LANGUAGES C CXX)\n"
+        "set(CMAKE_C_STANDARD 11)\nset(CMAKE_C_STANDARD_REQUIRED ON)\n"
+        "set(CMAKE_CXX_STANDARD 17)\nset(CMAKE_CXX_STANDARD_REQUIRED ON)\n"
+        "include(cmake/warnings.cmake)\ninclude(cmake/sanitizers.cmake)\n"
+        "include(cmake/coverage.cmake)\n"
+        "enable_testing()\ninclude(CTest)\n"
+        "add_subdirectory(tests)\n",
+        encoding="utf-8",
+    )
+
+    bdir = tmp_path / "build"
+    cfg_cmd = [
+        cmake_bin,
+        "-S",
+        str(repo),
+        "-B",
+        str(bdir),
+        "-G",
+        "Ninja",
+        f"-DCMAKE_C_COMPILER={cc_bin}",
+        f"-DCMAKE_CXX_COMPILER={cxx_bin}",
+        f"-DMDRV_CAPS_F1_INCLUDE_DIR={caps_dirs['f1']}",
+        f"-DMDRV_CAPS_F4_INCLUDE_DIR={caps_dirs['f4']}",
+        f"-DMDRV_CAPS_H7_INCLUDE_DIR={caps_dirs['h7']}",
+    ]
+    subprocess.run(cfg_cmd, check=True)
+    ctest_ok = subprocess.run(
+        [
+            ctest_bin,
+            "--test-dir",
+            str(bdir),
+            "--output-on-failure",
+            "--no-tests=error",
+            "-R",
+            "static_public_headers",
+        ],
+        check=False,
+    )
+    assert ctest_ok.returncode == 0
+
+    # Inject #error ONLY into H7 caps.h; ctest -R static_public_headers must FAIL
+    (caps_dirs["h7"] / "mdrv" / "caps.h").write_text(
+        "#error only_h7_has_broken_header\n",
+        encoding="utf-8",
+    )
+    ctest_h7_fail = subprocess.run(
+        [ctest_bin, "--test-dir", str(bdir), "--output-on-failure", "-R", "static_public_headers"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ctest_h7_fail.returncode != 0
+    assert "static_public_headers_h7" in ctest_h7_fail.stdout
+
+    # Inject C++-only error into F4 caps.h (restore H7) -> ctest must FAIL on f4
+    (caps_dirs["h7"] / "mdrv" / "caps.h").write_text(
+        "#ifndef MDRV_CAPS_H\n#define MDRV_CAPS_H\n#define MDRV_HAS_CAN 1\n#endif\n",
+        encoding="utf-8",
+    )
+    (caps_dirs["f4"] / "mdrv" / "caps.h").write_text(
+        "#ifndef MDRV_CAPS_H\n#define MDRV_CAPS_H\n#ifdef __cplusplus\n"
+        "#error f4_cpp_only_broken\n#endif\n#define MDRV_HAS_CAN 0\n#endif\n",
+        encoding="utf-8",
+    )
+    ctest_f4_fail = subprocess.run(
+        [ctest_bin, "--test-dir", str(bdir), "--output-on-failure", "-R", "static_public_headers"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ctest_f4_fail.returncode != 0
+    assert "static_public_headers_f4" in ctest_f4_fail.stdout
+
+    # Missing H7 caps dir in integrated mode must fail configure
+    bdir_miss = tmp_path / "build_miss"
+    cfg_miss = subprocess.run(
+        [
+            cmake_bin,
+            "-S",
+            str(repo),
+            "-B",
+            str(bdir_miss),
+            "-G",
+            "Ninja",
+            f"-DCMAKE_C_COMPILER={cc_bin}",
+            f"-DCMAKE_CXX_COMPILER={cxx_bin}",
+            f"-DMDRV_CAPS_F1_INCLUDE_DIR={caps_dirs['f1']}",
+            f"-DMDRV_CAPS_F4_INCLUDE_DIR={caps_dirs['f4']}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cfg_miss.returncode != 0
+
+    # Generic include/mdrv/caps.h shadowing must fail configure
+    (repo / "include" / "mdrv" / "caps.h").write_text("#pragma once\n", encoding="utf-8")
+    bdir_shadow = tmp_path / "build_shadow"
+    cfg_shadow = subprocess.run(
+        [
+            cmake_bin,
+            "-S",
+            str(repo),
+            "-B",
+            str(bdir_shadow),
+            "-G",
+            "Ninja",
+            f"-DCMAKE_C_COMPILER={cc_bin}",
+            f"-DCMAKE_CXX_COMPILER={cxx_bin}",
+            f"-DMDRV_CAPS_F1_INCLUDE_DIR={caps_dirs['f1']}",
+            f"-DMDRV_CAPS_F4_INCLUDE_DIR={caps_dirs['f4']}",
+            f"-DMDRV_CAPS_H7_INCLUDE_DIR={caps_dirs['h7']}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cfg_shadow.returncode != 0
