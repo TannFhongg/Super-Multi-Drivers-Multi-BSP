@@ -1,0 +1,171 @@
+/**
+ * @file mdrv/spi.h
+ * @brief SPI master public API with bus/device split (ADR-0007).
+ *
+ * A bus handle (@ref mdrv_spi_bus_t) owns the SPI peripheral configuration:
+ * mode, frame size, bit order, clock limit and transfer engine. A device
+ * (@ref mdrv_spi_device_t) is a small descriptor attached to a bus: chip
+ * select hook, per-device maximum clock and mode. Changing device does not
+ * re-initialise the bus when the device's mode/clock fit the bus settings.
+ */
+#ifndef MDRV_SPI_H
+#define MDRV_SPI_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "mdrv/caps.h"
+#include "mdrv/compiler.h"
+#include "mdrv/dma.h"
+#include "mdrv/status.h"
+#include "mdrv/types.h"
+
+MDRV_EXTERN_C_BEGIN
+
+/** @brief Opaque caller-owned SPI bus handle. */
+typedef struct mdrv_spi_bus {
+    mdrv_priv_word_t priv[40]; /**< Reserved storage; do not access directly. */
+} mdrv_spi_bus_t;
+
+/** @brief SPI clock polarity and phase (mode 0..3). */
+typedef enum {
+    MDRV_SPI_MODE_0 = 0, /**< CPOL=0, CPHA=0. */
+    MDRV_SPI_MODE_1 = 1, /**< CPOL=0, CPHA=1. */
+    MDRV_SPI_MODE_2 = 2, /**< CPOL=1, CPHA=0. */
+    MDRV_SPI_MODE_3 = 3  /**< CPOL=1, CPHA=1. */
+} mdrv_spi_mode_t;
+
+/** @brief SPI shift order. */
+typedef enum {
+    MDRV_SPI_MSB_FIRST = 0, /**< Most significant bit first (default). */
+    MDRV_SPI_LSB_FIRST = 1  /**< Least significant bit first. */
+} mdrv_spi_bit_order_t;
+
+/** @brief SPI completion callback (ISR context). */
+typedef void (*mdrv_spi_cb_t)(mdrv_spi_bus_t *bus, mdrv_xfer_event_t ev, mdrv_status_t st,
+                              void *ctx);
+
+/** @brief SPI bus configuration (peripheral-level, copied by mdrv_spi_bus_init). */
+typedef struct {
+    mdrv_spi_mode_t mode;          /**< CPOL/CPHA. */
+    mdrv_spi_bit_order_t bit_order;/**< MSB or LSB first. */
+    uint8_t frame_bits;            /**< 8 or 16 (4..16 on H7). */
+    uint32_t max_sck_hz;           /**< Maximum SCK frequency; 0 is invalid. */
+    mdrv_xfer_mode_t mode_xfer;    /**< Transfer engine: POLL, IRQ or DMA. */
+    mdrv_dma_t *tx_dma;            /**< Required when mode_xfer == MDRV_XFER_DMA. */
+    mdrv_dma_t *rx_dma;            /**< Required when mode_xfer == MDRV_XFER_DMA. */
+    mdrv_spi_cb_t cb;              /**< Completion callback in ISR context; may be NULL. */
+    void *cb_ctx;                  /**< Opaque pointer passed to @c cb. */
+} mdrv_spi_bus_config_t;
+
+/** @brief Default bus configuration: mode 0, MSB first, 8-bit, 1 MHz, polling. */
+#define MDRV_SPI_BUS_CONFIG_DEFAULT                                                            \
+    {                                                                                          \
+        .mode = MDRV_SPI_MODE_0, .bit_order = MDRV_SPI_MSB_FIRST, .frame_bits = 8U,            \
+        .max_sck_hz = 1000000U, .mode_xfer = MDRV_XFER_POLL, .tx_dma = NULL, .rx_dma = NULL,   \
+        .cb = NULL, .cb_ctx = NULL                                                             \
+    }
+
+/**
+ * @brief Chip-select hook. `assert` true pulls CS low (selects the device).
+ * Runs in task or ISR context depending on the transfer engine.
+ */
+typedef void (*mdrv_spi_cs_hook_t)(mdrv_spi_bus_t *bus, bool assert, void *ctx);
+
+/** @brief SPI device descriptor: one per chip on the bus. */
+typedef struct {
+    mdrv_spi_mode_t mode;          /**< Required device mode. */
+    mdrv_spi_bit_order_t bit_order;/**< Required bit order. */
+    uint32_t max_sck_hz;           /**< Device maximum SCK; 0 = use bus limit. */
+    mdrv_spi_cs_hook_t cs;         /**< CS hook; may be NULL if CS is tied low. */
+    void *cs_ctx;                  /**< Opaque pointer passed to @c cs. */
+} mdrv_spi_device_t;
+
+/** @brief Default device: mode 0, MSB first, bus clock limit, no CS hook. */
+#define MDRV_SPI_DEVICE_DEFAULT                                                                \
+    {                                                                                          \
+        .mode = MDRV_SPI_MODE_0, .bit_order = MDRV_SPI_MSB_FIRST, .max_sck_hz = 0U,            \
+        .cs = NULL, .cs_ctx = NULL                                                             \
+    }
+
+/**
+ * @brief Initialise an SPI bus (peripheral registers, pins via board_pinmux).
+ *
+ * @param bus Caller-owned handle.
+ * @param id  SPI instance (must exist on the selected family per caps.h).
+ * @param cfg Bus configuration (copied).
+ * @return MDRV_OK, MDRV_ERR_ARG (NULL, bad frame size, infeasible clock),
+ *         MDRV_ERR_STATE (already initialised), MDRV_ERR_UNSUPPORTED,
+ *         MDRV_ERR_BUSY (DMA channel busy).
+ * @note task-safe, not ISR-safe.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_spi_bus_init(mdrv_spi_bus_t *bus, mdrv_spi_id_t id,
+                                               const mdrv_spi_bus_config_t *cfg);
+
+/**
+ * @brief De-initialise the bus, aborting any active transfer (callback ABORTED).
+ *
+ * @param bus Handle.
+ * @return MDRV_OK, MDRV_ERR_ARG.
+ * @note task-safe, not ISR-safe. Idempotent.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_spi_bus_deinit(mdrv_spi_bus_t *bus);
+
+/**
+ * @brief Blocking full-duplex transfer.
+ *
+ * @param bus        Initialised bus.
+ * @param dev        Device descriptor (CS asserted around the transfer).
+ * @param tx         Bytes to transmit; NULL sends dummy frames.
+ * @param rx         Bytes received; NULL discards.
+ * @param len        Number of bytes; 0 returns MDRV_OK without touching hardware.
+ * @param timeout_ms 0 = non-blocking; MDRV_TIMEOUT_FOREVER = wait forever.
+ * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY, MDRV_ERR_TIMEOUT,
+ *         MDRV_ERR_OVERRUN, MDRV_ERR_ABORTED, MDRV_ERR_DMA.
+ * @note task-safe, not ISR-safe.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_spi_transfer(mdrv_spi_bus_t *bus,
+                                               const mdrv_spi_device_t *dev, const uint8_t *tx,
+                                               uint8_t *rx, size_t len, uint32_t timeout_ms);
+
+/**
+ * @brief Start an asynchronous full-duplex transfer.
+ *
+ * CS is asserted before the first frame and released in the terminal callback
+ * path (including error and abort). Buffers are borrowed until then.
+ *
+ * @param bus Initialised bus.
+ * @param dev Device descriptor (must outlive the transfer).
+ * @param tx  Transmit buffer or NULL for dummy frames.
+ * @param rx  Receive buffer or NULL to discard.
+ * @param len Number of bytes; 0 returns MDRV_OK and emits no callback.
+ * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_BUSY,
+ *         MDRV_ERR_UNSUPPORTED (POLL mode).
+ * @note task-safe, not ISR-safe.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_spi_transfer_async(mdrv_spi_bus_t *bus,
+                                                     const mdrv_spi_device_t *dev,
+                                                     const uint8_t *tx, uint8_t *rx, size_t len);
+
+/**
+ * @brief Abort the active asynchronous transfer.
+ *
+ * @param bus Handle.
+ * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE.
+ * @note task-safe, not ISR-safe.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_spi_abort(mdrv_spi_bus_t *bus);
+
+/**
+ * @brief Query whether an async transfer is active.
+ *
+ * @param bus Handle.
+ * @return `true` if busy.
+ * @note ISR-safe, task-safe, reentrant.
+ */
+bool mdrv_spi_is_busy(const mdrv_spi_bus_t *bus);
+
+MDRV_EXTERN_C_END
+
+#endif /* MDRV_SPI_H */

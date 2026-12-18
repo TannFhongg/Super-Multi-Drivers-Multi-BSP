@@ -1,0 +1,193 @@
+/**
+ * @file mdrv/dma.h
+ * @brief DMA controller core API (shared by all peripheral drivers).
+ *
+ * A driver binds an `mdrv_dma_t *` in its configuration; the DMA core owns the
+ * channel/stream, request mapping, cache maintenance and completion callback.
+ * Applications use the same API directly for memory-to-memory transfers.
+ *
+ * @note All functions in this header are task-safe and not ISR-safe unless
+ *       marked otherwise. Callbacks run in ISR context.
+ */
+#ifndef MDRV_DMA_H
+#define MDRV_DMA_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "mdrv/caps.h"
+#include "mdrv/compiler.h"
+#include "mdrv/status.h"
+#include "mdrv/types.h"
+
+MDRV_EXTERN_C_BEGIN
+
+/** @brief Opaque caller-owned DMA channel handle. */
+typedef struct mdrv_dma {
+    mdrv_priv_word_t priv[24]; /**< Reserved storage; do not access directly. */
+} mdrv_dma_t;
+
+/** @brief DMA transfer completion callback (ISR context). */
+typedef void (*mdrv_dma_cb_t)(mdrv_dma_t *d, mdrv_xfer_event_t ev, mdrv_status_t st, void *ctx);
+
+/** @brief Data width of one DMA item. */
+typedef enum {
+    MDRV_DMA_WIDTH_8 = 0,  /**< 8-bit items. */
+    MDRV_DMA_WIDTH_16 = 1, /**< 16-bit items. */
+    MDRV_DMA_WIDTH_32 = 2  /**< 32-bit items. */
+} mdrv_dma_width_t;
+
+/** @brief Transfer direction of a DMA channel. */
+typedef enum {
+    MDRV_DMA_MEM2PERIPH = 0, /**< Memory to peripheral (TX). */
+    MDRV_DMA_PERIPH2MEM = 1, /**< Peripheral to memory (RX). */
+    MDRV_DMA_MEM2MEM = 2     /**< Memory to memory (test/example only). */
+} mdrv_dma_dir_t;
+
+/** @brief Channel priority (0 = lowest, 3 = highest). */
+typedef enum {
+    MDRV_DMA_PRIO_LOW = 0,
+    MDRV_DMA_PRIO_MEDIUM = 1,
+    MDRV_DMA_PRIO_HIGH = 2,
+    MDRV_DMA_PRIO_VERY_HIGH = 3
+} mdrv_dma_prio_t;
+
+/**
+ * @brief DMA channel configuration.
+ *
+ * @c channel and @c request have family-specific meanings:
+ * - F1: @c channel is 1..7 (fixed mapping, no DMAMUX); @c request is ignored.
+ * - F4: @c channel is the stream 0..7; @c request is the CHSEL value 0..7.
+ * - H7: @c channel is the stream 0..7; @c request is the DMAMUX1 request line.
+ */
+typedef struct {
+    mdrv_dma_ctrl_t ctrl;     /**< DMA controller (MDRV_DMA1 / MDRV_DMA2). */
+    uint8_t channel;          /**< Channel (F1: 1..7) or stream (F4/H7: 0..7). */
+    uint8_t request;          /**< Request/CHSEL selector (see above). */
+    mdrv_dma_width_t width;   /**< Memory and peripheral item width. */
+    mdrv_dma_prio_t priority; /**< Channel priority. */
+    bool circular;            /**< Circular mode for RX (repeat on wrap). */
+    mdrv_dma_cb_t cb;         /**< Completion callback in ISR context; may be NULL. */
+    void *cb_ctx;             /**< Opaque pointer passed to @c cb. */
+} mdrv_dma_config_t;
+
+/** @brief Default configuration: DMA1 stream 0, 8-bit, medium priority, no callback. */
+#define MDRV_DMA_CONFIG_DEFAULT                                                                \
+    {                                                                                          \
+        .ctrl = MDRV_DMA1, .channel = 0U, .request = 0U, .width = MDRV_DMA_WIDTH_8,            \
+        .priority = MDRV_DMA_PRIO_MEDIUM, .circular = false, .cb = NULL, .cb_ctx = NULL        \
+    }
+
+/**
+ * @brief Initialise a DMA channel and claim the underlying stream/channel.
+ *
+ * @param d   Caller-owned handle storage.
+ * @param cfg Channel configuration (copied; need not outlive the call).
+ * @return MDRV_OK, MDRV_ERR_ARG (NULL, invalid channel/request), MDRV_ERR_BUSY
+ *         (stream/channel already claimed by another handle).
+ * @note task-safe, not ISR-safe, not reentrant per handle.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_t *cfg);
+
+/**
+ * @brief Stop the channel, release the stream/channel and clear the handle.
+ *
+ * Idempotent: calling it on an uninitialised handle returns MDRV_OK.
+ *
+ * @param d Handle.
+ * @return MDRV_OK, MDRV_ERR_ARG (NULL).
+ * @note task-safe, not ISR-safe.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_dma_deinit(mdrv_dma_t *d);
+
+/**
+ * @brief Start an asynchronous DMA transfer.
+ *
+ * For TX the memory range is cache-cleaned before the channel is enabled; for
+ * RX the range is cache-invalidated when the transfer completes, before the
+ * callback runs. The buffer must remain valid until the callback fires.
+ *
+ * @param d           Initialised handle.
+ * @param dir         Transfer direction.
+ * @param mem         Memory buffer (must be valid for DMA: see mdrv_dma_buf_check).
+ * @param periph_addr Peripheral data register address (memory source for MEM2MEM).
+ * @param count       Number of items (of the configured width); must be > 0.
+ * @return MDRV_OK, MDRV_ERR_ARG (NULL/bad buffer/count 0), MDRV_ERR_STATE,
+ *         MDRV_ERR_BUSY (transfer already active), MDRV_ERR_UNSUPPORTED.
+ * @note task-safe, not ISR-safe. Exactly one terminal callback is emitted.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_dma_start(mdrv_dma_t *d, mdrv_dma_dir_t dir, const void *mem,
+                                            uint32_t periph_addr, size_t count);
+
+/**
+ * @brief Block until the active transfer completes.
+ *
+ * @param d          Handle.
+ * @param timeout_ms 0 = non-blocking check; MDRV_TIMEOUT_FOREVER = wait forever.
+ * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_TIMEOUT, MDRV_ERR_DMA.
+ * @note task-safe, not ISR-safe.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_dma_wait(mdrv_dma_t *d, uint32_t timeout_ms);
+
+/**
+ * @brief Abort the active transfer.
+ *
+ * Disables the channel following the RM sequence, clears flags and emits
+ * MDRV_EVENT_ABORTED exactly once if a transfer was active. Calling it while
+ * idle returns MDRV_OK without emitting a callback.
+ *
+ * @param d Handle.
+ * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE.
+ * @note task-safe, not ISR-safe.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_dma_abort(mdrv_dma_t *d);
+
+/**
+ * @brief Query whether a transfer is currently active.
+ *
+ * @param d Handle.
+ * @return `true` if a transfer is active.
+ * @note ISR-safe, task-safe.
+ */
+bool mdrv_dma_is_busy(const mdrv_dma_t *d);
+
+/**
+ * @brief Check that a buffer is usable for DMA on this board.
+ *
+ * Verifies that the range lies in a DMA-reachable, non-cacheable-by-MPU memory
+ * region (H7: not DTCM/ITCM, and not SRAM4 for DMA1/DMA2) and is 32-byte
+ * aligned when the family requires it. On F1/F4 any SRAM range is accepted.
+ *
+ * @param addr Start address.
+ * @param len  Length in bytes.
+ * @return MDRV_OK or MDRV_ERR_ARG (NULL, zero length, wrap, or not DMA-able).
+ * @note ISR-safe, task-safe, reentrant.
+ */
+MDRV_NODISCARD mdrv_status_t mdrv_dma_buf_check(const void *addr, size_t len);
+
+/**
+ * @brief Clean the D-cache for a TX buffer before starting DMA.
+ *
+ * No-op on F1/F4. On H7 aligns the range to 32-byte cache lines and cleans.
+ *
+ * @param addr Start address (may be unaligned; rounded down to a cache line).
+ * @param len  Length in bytes.
+ * @note ISR-safe, task-safe, reentrant.
+ */
+void mdrv_dma_cache_clean(const void *addr, size_t len);
+
+/**
+ * @brief Invalidate the D-cache for an RX buffer after DMA completes.
+ *
+ * No-op on F1/F4. On H7 aligns the range to 32-byte cache lines and invalidates.
+ *
+ * @param addr Start address (may be unaligned; rounded down to a cache line).
+ * @param len  Length in bytes.
+ * @note ISR-safe, task-safe, reentrant.
+ */
+void mdrv_dma_cache_invalidate(const void *addr, size_t len);
+
+MDRV_EXTERN_C_END
+
+#endif /* MDRV_DMA_H */
