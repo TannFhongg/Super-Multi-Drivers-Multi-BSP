@@ -61,8 +61,10 @@ unsupported compiler flags never fail or silently pass with warnings.
 - **cppcheck**: `--std=c11 --enable=warning,style,performance,portability --inconclusive
   --inline-suppr --error-exitcode=1 --suppressions-list=ci/cppcheck/suppressions.txt -i third_party`.
   Only `missingIncludeSystem` is listed globally in `ci/cppcheck/suppressions.txt`.
-- **GCC `-fanalyzer`**: executed on host analysis builds (`-fanalyzer -Werror=analyzer-*`)
-  covering `src/core/`, `src/<periph>/`, and shimmed `src/port/`.
+- **GCC `-fanalyzer`**: executed on real object-producing host compilation builds
+  (`gcc -std=c11 -fanalyzer -Werror -c ...` / CMake `-DCMAKE_C_FLAGS="-fanalyzer -Werror"`,
+  not `-fsyntax-only`) covering `src/core/`, `src/<periph>/`, shimmed `src/port/`, and test
+  infrastructure.
 - **MISRA compliance scope**: `clang-tidy` + `cppcheck` provide a **MISRA-like embedded subset**,
   NOT formal MISRA-C:2012/2023 certification; `mdrv` never claims formal MISRA compliance without
   a licensed rule-text audit.

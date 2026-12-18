@@ -44,10 +44,14 @@ Run the local quality gate parity script (also wrapped by `ci/run_ci.sh`):
 
 ```bash
 python tools/quality_gate.py --list
-python tools/quality_gate.py --fast
+python tools/quality_gate.py --preset p0-tooling --fast
+python tools/quality_gate.py --preset host-test --fast
 python tools/quality_gate.py --preset host-test
 python tools/quality_gate.py --preset ci
 ```
+
+Note: `--preset host-test` (including `--fast`) always runs CMake host configure, build, and
+CTest and exits non-zero if `CMakeLists.txt` / `CMakePresets.json` / `include/mdrv/` are absent.
 
 **P0 Note**: Per coordinator directive (`msg_67cd76329a8b`), remote GitHub Actions CI and
 Docker-based validation are not executed in P0; P0 validation focuses on local C11/C++17

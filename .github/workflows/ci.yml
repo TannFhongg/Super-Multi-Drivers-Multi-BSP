@@ -335,19 +335,19 @@ jobs:
           .venv-ci/bin/python tools/check_forbidden.py
           .venv-ci/bin/python tools/check_suppressions.py
           .venv-ci/bin/python tools/check_complexity.py --backend lizard --markdown
-          .venv-ci/bin/python tools/check_headers.py --include-dir include
-          .venv-ci/bin/python tools/check_negative_compile.py
+          .venv-ci/bin/python tools/check_headers.py --include-dir include --cc gcc --cxx g++
 
-      - name: Generate host compile DB and run analyzed-files, clang-tidy, cppcheck, and -fanalyzer
+      - name: Generate host compile DB and run analyzed-files, negative-compile, clang-tidy, cppcheck, and -fanalyzer
         run: |
           set -euo pipefail
           cmake -S . -B build/static-host -G Ninja -DMDRV_BUILD_TESTS=ON -DMDRV_WERROR=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           cmake --build build/static-host
+          ctest --test-dir build/static-host --output-on-failure -R '^static_negative_compile$'
           .venv-ci/bin/python tools/check_analyzed_files.py --compile-db build/static-host/compile_commands.json
           mkdir -p reports/static
           .venv-ci/bin/python tools/run_clang_tidy.py --compile-db build/static-host/compile_commands.json --warnings-as-errors --export-fixes-dir reports/static/clang-tidy-fixes
           cppcheck --std=c11 --enable=warning,style,performance,portability --inconclusive --inline-suppr --error-exitcode=1 --suppressions-list=ci/cppcheck/suppressions.txt -i third_party --xml --xml-version=2 include src boards 2> reports/static/cppcheck.xml
-          cmake -S . -B build/fanalyzer -G Ninja -DMDRV_WERROR=ON -DCMAKE_C_FLAGS="-fanalyzer -Werror=analyzer-*"
+          cmake -S . -B build/fanalyzer -G Ninja -DMDRV_WERROR=ON -DCMAKE_C_FLAGS="-fanalyzer -Werror"
           cmake --build build/fanalyzer
 
       - name: Upload static analysis artifacts
