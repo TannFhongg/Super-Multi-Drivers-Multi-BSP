@@ -228,6 +228,7 @@ def _missing_required_headers(req_headers: list[str], inc_dirs: list[Path]) -> l
 def _validate_include_paths(
     include_dirs: list[Path],
     family_includes: dict[str, Path],
+    root: Path,
 ) -> str | None:
     for inc in include_dirs:
         if not inc.is_dir():
@@ -237,6 +238,17 @@ def _validate_include_paths(
             return f"Configured --family-include directory for '{fam}' does not exist: {inc}"
         if not (inc / "mdrv" / "caps.h").is_file():
             return f"Configured --family-include '{fam}' missing mdrv/caps.h: {inc}"
+    if family_includes:
+        generic_candidates = [*include_dirs, root / "include"]
+        for gen in generic_candidates:
+            gen_caps = gen / "mdrv" / "caps.h"
+            if gen_caps.is_file():
+                fam_resolved = {p.resolve() for p in family_includes.values()}
+                if gen.resolve() not in fam_resolved:
+                    return (
+                        f"Shadowed generic mdrv/caps.h detected at {gen_caps} "
+                        "while per-family --family-include paths are active"
+                    )
     return None
 
 
@@ -302,7 +314,7 @@ def run_negative_compile_tests(
 
     explicit_incs = list(include_dirs or [])
     fam_incs = dict(family_includes or {})
-    path_err = _validate_include_paths(explicit_incs, fam_incs)
+    path_err = _validate_include_paths(explicit_incs, fam_incs, root)
     if path_err is not None:
         return EXIT_ERROR, [NegativeCaseResult("config", "error", path_err)]
 

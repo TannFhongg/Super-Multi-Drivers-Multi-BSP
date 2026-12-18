@@ -1,10 +1,13 @@
 """Verify every public header in include/mdrv/*.h compiles standalone in C11 and C++17.
 
 Owned by Agent 3 (Quality). Implements 03_AGENT_QUALITY.md §4.7:
-- Standalone compile for each header (included twice for guard idempotency)
+- Standalone compile for each header (included twice for guard idempotency),
+  including generated headers such as per-family `mdrv/caps.h` in `-I` paths
 - Both C11 and C++17 with `-fsyntax-only -Wall -Wextra -Wpedantic -Werror -pedantic-errors`
+  plus strict type/prototype/conversion flags
 - Combined `all_headers.c` and `all_headers.cpp` compile check for name collisions
-- Check against CMSIS / private symbol leakage
+- Fails on shadowed headers (e.g. generic `caps.h` shadowing per-family `caps.h`)
+- Checks against CMSIS / private symbol leakage
 """
 
 from __future__ import annotations
@@ -99,7 +102,7 @@ def check_headers(
     cxx: str | None = None,
     allow_empty: bool = False,
 ) -> tuple[int, list[HeaderCheckResult]]:
-    """Run C11 + C++17 standalone and combined checks on all public headers."""
+    """Run C11 + C++17 standalone and combined checks on all public and generated headers."""
     if include_root is None:
         inc_base = root / "include"
         mdrv_inc_dir = inc_base / "mdrv"
@@ -111,6 +114,7 @@ def check_headers(
         else:
             mdrv_inc_dir = resolved_inc
             inc_base = resolved_inc.parent
+
     if not mdrv_inc_dir.is_dir():
         if allow_empty:
             return EXIT_OK, [
@@ -130,7 +134,53 @@ def check_headers(
             )
         ]
 
-    headers = sorted(mdrv_inc_dir.rglob("*.h"), key=lambda p: p.as_posix())
+    resolved_extras: list[Path] = []
+    for extra in extra_includes or []:
+        extra_resolved = extra if extra.is_absolute() else (root / extra)
+        if not extra_resolved.is_dir():
+            return EXIT_ERROR, [
+                HeaderCheckResult(
+                    str(extra),
+                    "none",
+                    False,
+                    f"Configured -I include directory does not exist: {extra_resolved}",
+                )
+            ]
+        resolved_extras.append(extra_resolved)
+
+    # Collect headers from include/mdrv AND any generated mdrv/*.h inside -I extra dirs
+    # while checking for shadowed duplicates (e.g. generic caps.h shadowing family caps.h).
+    header_locations: dict[str, list[Path]] = {}
+    for hdr in sorted(mdrv_inc_dir.rglob("*.h"), key=lambda p: p.as_posix()):
+        rel_from_inc = hdr.relative_to(inc_base).as_posix()
+        header_locations.setdefault(rel_from_inc, []).append(hdr)
+
+    for extra_base in resolved_extras:
+        extra_mdrv = extra_base / "mdrv"
+        if extra_mdrv.is_dir():
+            for hdr in sorted(extra_mdrv.rglob("*.h"), key=lambda p: p.as_posix()):
+                rel_from_inc = hdr.relative_to(extra_base).as_posix()
+                header_locations.setdefault(rel_from_inc, []).append(hdr)
+
+    shadowed = {
+        rel: paths
+        for rel, paths in header_locations.items()
+        if len({p.resolve() for p in paths}) > 1
+    }
+    if shadowed:
+        shadow_results = [
+            HeaderCheckResult(
+                rel,
+                "shadow",
+                False,
+                "Shadowed header present in multiple include roots: "
+                + ", ".join(str(p) for p in paths),
+            )
+            for rel, paths in sorted(shadowed.items())
+        ]
+        return EXIT_FAIL, shadow_results
+
+    headers = [paths[0] for _rel, paths in sorted(header_locations.items())]
     if not headers:
         if allow_empty:
             return EXIT_OK, [
@@ -162,7 +212,7 @@ def check_headers(
             )
         ]
 
-    all_inc_dirs = [inc_base, *(extra_includes or [])]
+    all_inc_dirs = [*resolved_extras, inc_base]
     defs = defines or []
     results: list[HeaderCheckResult] = []
     any_fail = False
@@ -171,12 +221,12 @@ def check_headers(
         tmpdir = Path(tmpdir_str)
         rel_headers: list[str] = []
 
-        for hdr in headers:
-            rel_from_inc = hdr.relative_to(inc_base).as_posix()
+        for rel_from_inc, hdr_list in sorted(header_locations.items()):
+            hdr = hdr_list[0]
             rel_repo = to_posix_rel(hdr, root)
             rel_headers.append(rel_from_inc)
+            safe_stem = rel_from_inc.replace("/", "_").replace(".", "_")
 
-            # Check raw text for CMSIS/private symbol leakage
             text = hdr.read_text(encoding="utf-8", errors="replace")
             leak_lines: list[str] = []
             for scanned in scan_c_lines(text):
@@ -194,7 +244,7 @@ def check_headers(
                     )
                 )
 
-            c_file = tmpdir / f"{hdr.stem}_c11.c"
+            c_file = tmpdir / f"{safe_stem}_c11.c"
             c_file.write_text(
                 f'#include "{rel_from_inc}"\n'
                 f'#include "{rel_from_inc}"\n'
@@ -207,7 +257,7 @@ def check_headers(
                 any_fail = True
             results.append(HeaderCheckResult(rel_repo, "c11", ok_c, out_c or "OK"))
 
-            cpp_file = tmpdir / f"{hdr.stem}_cpp17.cpp"
+            cpp_file = tmpdir / f"{safe_stem}_cpp17.cpp"
             cpp_file.write_text(
                 f'#include "{rel_from_inc}"\n'
                 f'#include "{rel_from_inc}"\n'
@@ -220,7 +270,6 @@ def check_headers(
                 any_fail = True
             results.append(HeaderCheckResult(rel_repo, "c++17", ok_cpp, out_cpp or "OK"))
 
-        # Combined include check for macro/typedef collisions
         includes_block = "\n".join(f'#include "{h}"' for h in rel_headers)
         all_c = tmpdir / "all_headers.c"
         all_c.write_text(
@@ -271,7 +320,7 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         type=Path,
         default=[],
-        help="Additional include directories (e.g., generated caps.h directory)",
+        help="Additional include directories (e.g., per-family generated caps.h directory)",
     )
     parser.add_argument(
         "-D",

@@ -31,7 +31,7 @@ if(CMAKE_CROSSCOMPILING)
 endif()
 
 set(MDRV_GENERATED_INCLUDE_DIR "" CACHE PATH
-    "Optional generated include directory for host tests")
+    "Optional generated include directory for host tests (must not shadow mdrv/caps.h)")
 set(MDRV_CAPS_F1_INCLUDE_DIR "" CACHE PATH
     "Per-family generated include dir providing F1 mdrv/caps.h")
 set(MDRV_CAPS_F4_INCLUDE_DIR "" CACHE PATH
@@ -100,10 +100,32 @@ if(CMAKE_CXX_COMPILER_LOADED)
     )
 endif()
 
-# Register static negative-compile and header checks wired to CMake's compilers
-# and per-family generated caps include paths. Python3 is REQUIRED so static
-# tests can never silently disappear from CTest.
+# Register static negative-compile and independent per-family header checks wired to
+# CMake's selected compilers and per-family generated caps include paths.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+set(_mdrv_has_public_headers OFF)
+if(EXISTS "${MDRV_REPO_ROOT}/include/mdrv")
+    set(_mdrv_has_public_headers ON)
+endif()
+
+set(_mdrv_require_all_families OFF)
+if(NOT MDRV_TESTS_STANDALONE OR _mdrv_has_public_headers)
+    set(_mdrv_require_all_families ON)
+endif()
+
+if(_mdrv_require_all_families)
+    if(EXISTS "${MDRV_REPO_ROOT}/include/mdrv/caps.h")
+        message(FATAL_ERROR
+            "Generic include/mdrv/caps.h shadows per-family generated mdrv/caps.h; "
+            "place caps.h only under per-family generated include paths.")
+    endif()
+    if(MDRV_GENERATED_INCLUDE_DIR AND EXISTS "${MDRV_GENERATED_INCLUDE_DIR}/mdrv/caps.h")
+        message(FATAL_ERROR
+            "MDRV_GENERATED_INCLUDE_DIR (${MDRV_GENERATED_INCLUDE_DIR}) contains generic "
+            "mdrv/caps.h which shadows per-family caps.")
+    endif()
+endif()
 
 set(_neg_args
     "${MDRV_REPO_ROOT}/tools/check_negative_compile.py"
@@ -120,23 +142,27 @@ if(MDRV_GENERATED_INCLUDE_DIR)
     list(APPEND _neg_args "-I" "${MDRV_GENERATED_INCLUDE_DIR}")
 endif()
 
-set(_hdr_extra_incs "")
 foreach(_fam IN ITEMS f1 f4 h7)
     string(TOUPPER "${_fam}" _fam_up)
     set(_fam_dir "${MDRV_CAPS_${_fam_up}_INCLUDE_DIR}")
     if(NOT _fam_dir AND EXISTS "${CMAKE_BINARY_DIR}/generated/${_fam}/include")
         set(_fam_dir "${CMAKE_BINARY_DIR}/generated/${_fam}/include")
     endif()
+    if(_mdrv_require_all_families AND NOT _fam_dir)
+        message(FATAL_ERROR
+            "Integrated host tests require per-family generated mdrv/caps.h for ${_fam_up} "
+            "(set MDRV_CAPS_${_fam_up}_INCLUDE_DIR or generate ${CMAKE_BINARY_DIR}/generated/${_fam}/include/mdrv/caps.h).")
+    endif()
     if(_fam_dir)
         if(NOT EXISTS "${_fam_dir}/mdrv/caps.h")
             message(FATAL_ERROR "Family ${_fam_up} caps include path missing mdrv/caps.h: ${_fam_dir}")
         endif()
         list(APPEND _neg_args "--family-include" "${_fam}=${_fam_dir}")
-        list(APPEND _hdr_extra_incs "-I" "${_fam_dir}")
+        set(_mdrv_resolved_caps_${_fam} "${_fam_dir}")
     endif()
 endforeach()
 
-if(MDRV_TESTS_STANDALONE AND NOT EXISTS "${MDRV_REPO_ROOT}/include/mdrv")
+if(MDRV_TESTS_STANDALONE AND NOT _mdrv_has_public_headers)
     list(APPEND _neg_args "--pre-skeleton")
 endif()
 
@@ -146,26 +172,30 @@ add_test(
 )
 set_tests_properties(static_negative_compile PROPERTIES TIMEOUT 60)
 
-if(EXISTS "${MDRV_REPO_ROOT}/include/mdrv" OR NOT MDRV_TESTS_STANDALONE)
-    set(_hdr_args
-        "${MDRV_REPO_ROOT}/tools/check_headers.py"
-        "--root" "${MDRV_REPO_ROOT}"
-        "--include-dir" "${MDRV_REPO_ROOT}/include"
-        "--cc" "${CMAKE_C_COMPILER}"
-    )
-    if(CMAKE_CXX_COMPILER_LOADED AND CMAKE_CXX_COMPILER)
-        list(APPEND _hdr_args "--cxx" "${CMAKE_CXX_COMPILER}")
-    endif()
-    if(MDRV_GENERATED_INCLUDE_DIR)
-        list(APPEND _hdr_args "-I" "${MDRV_GENERATED_INCLUDE_DIR}")
-    elseif(_hdr_extra_incs)
-        list(APPEND _hdr_args ${_hdr_extra_incs})
-    endif()
-    add_test(
-        NAME static_public_headers
-        COMMAND "${Python3_EXECUTABLE}" ${_hdr_args}
-    )
-    set_tests_properties(static_public_headers PROPERTIES TIMEOUT 60)
+if(_mdrv_require_all_families)
+    foreach(_fam IN ITEMS f1 f4 h7)
+        string(TOUPPER "${_fam}" _fam_up)
+        set(_fam_dir "${_mdrv_resolved_caps_${_fam}}")
+        set(_hdr_args
+            "${MDRV_REPO_ROOT}/tools/check_headers.py"
+            "--root" "${MDRV_REPO_ROOT}"
+            "--include-dir" "${MDRV_REPO_ROOT}/include"
+            "--cc" "${CMAKE_C_COMPILER}"
+            "-I" "${_fam_dir}"
+            "-D" "MDRV_FAMILY_${_fam_up}=1"
+        )
+        if(CMAKE_CXX_COMPILER_LOADED AND CMAKE_CXX_COMPILER)
+            list(APPEND _hdr_args "--cxx" "${CMAKE_CXX_COMPILER}")
+        endif()
+        if(MDRV_GENERATED_INCLUDE_DIR)
+            list(APPEND _hdr_args "-I" "${MDRV_GENERATED_INCLUDE_DIR}")
+        endif()
+        add_test(
+            NAME "static_public_headers_${_fam}"
+            COMMAND "${Python3_EXECUTABLE}" ${_hdr_args}
+        )
+        set_tests_properties("static_public_headers_${_fam}" PROPERTIES TIMEOUT 60)
+    endforeach()
 endif()
 
 # Integrated P1+ hook: core tests (A3) and driver unit tests (A2)

@@ -341,7 +341,7 @@ jobs:
           set -euo pipefail
           cmake -S . -B build/static-host -G Ninja -DMDRV_BUILD_TESTS=ON -DMDRV_WERROR=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           cmake --build build/static-host
-          ctest --test-dir build/static-host --output-on-failure --no-tests=error -R '^static_(negative_compile|public_headers)$'
+          ctest --test-dir build/static-host --output-on-failure --no-tests=error -R '^static_(negative_compile|public_headers_(f1|f4|h7))$'
           .venv-ci/bin/python tools/check_analyzed_files.py --compile-db build/static-host/compile_commands.json
           mkdir -p reports/static
           .venv-ci/bin/python tools/run_clang_tidy.py --compile-db build/static-host/compile_commands.json --warnings-as-errors --export-fixes-dir reports/static/clang-tidy-fixes

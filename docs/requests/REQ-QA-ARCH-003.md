@@ -28,7 +28,8 @@ When `MDRV_BUILD_TESTS=ON` (e.g., `host-test`), please provide per-family genera
 `tests/CMakeLists.txt` automatically discovers `${CMAKE_BINARY_DIR}/generated/<fam>/include` or consumes `MDRV_CAPS_<FAM>_INCLUDE_DIR` and forwards `--family-include <fam>=<dir>` along with `--cc "${CMAKE_C_COMPILER}"` and `--cxx "${CMAKE_CXX_COMPILER}"` to `tools/check_negative_compile.py`.
 
 ### Expected `caps.h` + Header Semantics
-- On **F4** (`BlackPill`): `MDRV_HAS_CAN` is `0` and `MDRV_CAN1` is omitted (or `#error` explicitly cites `MDRV_HAS_CAN`), while `f1/include/mdrv/caps.h` defines `MDRV_HAS_CAN=1` and `MDRV_CAN1` so paired positive control `pos_valid_can_f1.c` compiles cleanly.
+- **No generic shadowing**: Do **not** commit or generate a generic `include/mdrv/caps.h` or `${MDRV_GENERATED_INCLUDE_DIR}/mdrv/caps.h` that shadows per-family `caps.h`; integrated `tests/CMakeLists.txt` fails configure if any family is missing or shadowed by a generic `caps.h`.
+- On **F4** (`BlackPill`): `MDRV_HAS_CAN` is `0` and `MDRV_CAN1` is omitted (while `mdrv/can.h` itself still compiles cleanly when included standalone without emitting `#error`), while `f1/include/mdrv/caps.h` defines `MDRV_HAS_CAN=1` and `MDRV_CAN1` so paired positive control `pos_valid_can_f1.c` and `static_public_headers_f4` compile cleanly.
 - On **F1** (`BluePill`): `MDRV_UART1`..`MDRV_UART3` are defined and `MDRV_UART8` is omitted so `neg_invalid_uart_instance.c` fails with an undeclared identifier diagnostic for `MDRV_UART8` while paired positive control `pos_valid_uart_f1.c` compiles `MDRV_UART1` cleanly.
 
 ## 3. Impact
