@@ -31,7 +31,8 @@ _Static_assert(BOARD_HSE_HZ >= 4000000UL && BOARD_HSE_HZ <= 26000000UL,
                "F411 HSE must be 4-26 MHz (DS10314 Table 37)");
 _Static_assert(BOARD_PLL_M >= 2U && BOARD_PLL_M <= 63U, "PLLM range 2..63");
 _Static_assert(BOARD_PLL_N >= 50U && BOARD_PLL_N <= 432U, "PLLN range 50..432");
-_Static_assert((BOARD_HSE_HZ / BOARD_PLL_M) >= 1000000UL && (BOARD_HSE_HZ / BOARD_PLL_M) <= 2000000UL,
+_Static_assert((BOARD_HSE_HZ / BOARD_PLL_M) >= 1000000UL &&
+                   (BOARD_HSE_HZ / BOARD_PLL_M) <= 2000000UL,
                "VCO input 1..2 MHz (RM0383 §6.3.2 PLLM)");
 _Static_assert((BOARD_HSE_HZ / BOARD_PLL_M) * BOARD_PLL_N >= 100000000UL &&
                    (BOARD_HSE_HZ / BOARD_PLL_M) * BOARD_PLL_N <= 432000000UL,
@@ -45,11 +46,77 @@ _Static_assert(BOARD_SYSCLK_HZ <= 100000000UL, "F411 max SYSCLK 100 MHz (RM0383 
 _Static_assert(BOARD_HCLK_HZ == BOARD_SYSCLK_HZ, "BlackPill HPRE = /1");
 _Static_assert(BOARD_PCLK1_HZ <= 50000000UL, "F411 APB1 max 50 MHz (RM0383 §6.2)");
 _Static_assert(BOARD_PCLK2_HZ <= 100000000UL, "F411 APB2 max 100 MHz (RM0383 §6.2)");
-_Static_assert(BOARD_FLASH_LATENCY == 3U && BOARD_SYSCLK_HZ > 90000000UL && BOARD_SYSCLK_HZ <= 100000000UL,
+_Static_assert(BOARD_FLASH_LATENCY == 3U && BOARD_SYSCLK_HZ > 90000000UL &&
+                   BOARD_SYSCLK_HZ <= 100000000UL,
                "F411 flash latency 3 WS for 90 < HCLK <= 100 MHz (RM0383 §3.4.1 Table 5)");
 
 #define BOARD_HSE_SPIN_LIMIT 400000UL
 #define BOARD_PLL_SPIN_LIMIT 40000UL
+
+enum { CLK_HCLK = 0, CLK_PCLK1 = 1, CLK_PCLK2 = 2 };
+
+typedef struct {
+    uint8_t periph;
+    uint8_t instance;
+    uint8_t clk;
+} board_clk_entry_t;
+
+typedef struct {
+    uint8_t periph;
+    uint8_t instance;
+    uint8_t port; /* 0=A .. 4=E */
+    uint8_t pin;
+    uint8_t af;
+    uint8_t open_drain;
+    uint8_t pull; /* 0 none, 1 pull-up */
+} board_pin_entry_t;
+
+/* Peripheral -> bus clock (RM0383 §6.2, Table 3: APB2 = USART1/6, SPI1/4/5;
+ * APB1 = USART2, SPI2/3, I2C1-3; AHB1 = DMA1/2). No CAN on F411. */
+static const board_clk_entry_t k_clk_table[] = {
+    {MDRV_PERIPH_UART, 1U, CLK_PCLK2},
+    {MDRV_PERIPH_UART, 6U, CLK_PCLK2},
+    {MDRV_PERIPH_UART, 2U, CLK_PCLK1},
+    {MDRV_PERIPH_SPI, 1U, CLK_PCLK2},
+    {MDRV_PERIPH_SPI, 4U, CLK_PCLK2},
+    {MDRV_PERIPH_SPI, 5U, CLK_PCLK2},
+    {MDRV_PERIPH_SPI, 2U, CLK_PCLK1},
+    {MDRV_PERIPH_SPI, 3U, CLK_PCLK1},
+    {MDRV_PERIPH_I2C, 1U, CLK_PCLK1},
+    {MDRV_PERIPH_I2C, 2U, CLK_PCLK1},
+    {MDRV_PERIPH_I2C, 3U, CLK_PCLK1},
+    {MDRV_PERIPH_DMA, 1U, CLK_HCLK},
+    {MDRV_PERIPH_DMA, 2U, CLK_HCLK},
+};
+
+/* UFQFPN48-bonded pins only (DS10314 Table 9). AF: USART 7, SPI1/2 5, SPI3 6,
+ * I2C1 4. USART6 (PA11/PA12 USB) and I2C2/I2C3/SPI4/SPI5 have no usable pins. */
+static const board_pin_entry_t k_pin_table[] = {
+    /* USART1 PA9 TX, PA10 RX (AF7) */
+    {MDRV_PERIPH_UART, 1U, 0U, 9U, 7U, 0U, 0U},
+    {MDRV_PERIPH_UART, 1U, 0U, 10U, 7U, 0U, 1U},
+    /* USART2 PA2 TX, PA3 RX (AF7) */
+    {MDRV_PERIPH_UART, 2U, 0U, 2U, 7U, 0U, 0U},
+    {MDRV_PERIPH_UART, 2U, 0U, 3U, 7U, 0U, 1U},
+    /* SPI1 PA5 SCK, PA6 MISO, PA7 MOSI (AF5) */
+    {MDRV_PERIPH_SPI, 1U, 0U, 5U, 5U, 0U, 0U},
+    {MDRV_PERIPH_SPI, 1U, 0U, 6U, 5U, 0U, 0U},
+    {MDRV_PERIPH_SPI, 1U, 0U, 7U, 5U, 0U, 0U},
+    /* SPI2 PB13 SCK, PB14 MISO, PB15 MOSI (AF5) */
+    {MDRV_PERIPH_SPI, 2U, 1U, 13U, 5U, 0U, 0U},
+    {MDRV_PERIPH_SPI, 2U, 1U, 14U, 5U, 0U, 0U},
+    {MDRV_PERIPH_SPI, 2U, 1U, 15U, 5U, 0U, 0U},
+    /* SPI3 PB3 SCK, PB4 MISO, PB5 MOSI (AF6; JTAG pins released by AF mode) */
+    {MDRV_PERIPH_SPI, 3U, 1U, 3U, 6U, 0U, 0U},
+    {MDRV_PERIPH_SPI, 3U, 1U, 4U, 6U, 0U, 0U},
+    {MDRV_PERIPH_SPI, 3U, 1U, 5U, 6U, 0U, 0U},
+    /* I2C1 PB6 SCL, PB7 SDA (AF4 open-drain + external pull-ups) */
+    {MDRV_PERIPH_I2C, 1U, 1U, 6U, 4U, 1U, 1U},
+    {MDRV_PERIPH_I2C, 1U, 1U, 7U, 4U, 1U, 1U},
+};
+
+#define BOARD_CLK_TABLE_LEN (sizeof(k_clk_table) / sizeof(k_clk_table[0]))
+#define BOARD_PIN_TABLE_LEN (sizeof(k_pin_table) / sizeof(k_pin_table[0]))
 
 extern uint32_t _estack;
 
@@ -57,10 +124,7 @@ extern uint32_t _estack;
 uint32_t SystemCoreClock = BOARD_SYSCLK_HZ;
 
 static volatile uint32_t g_tick_ms;
-static uint32_t g_sysclk_hz = BOARD_SYSCLK_HZ;
-static uint32_t g_hclk_hz = BOARD_HCLK_HZ;
-static uint32_t g_pclk1_hz = BOARD_PCLK1_HZ;
-static uint32_t g_pclk2_hz = BOARD_PCLK2_HZ;
+static uint32_t g_clk_hz[3] = {BOARD_HCLK_HZ, BOARD_PCLK1_HZ, BOARD_PCLK2_HZ};
 
 static GPIO_TypeDef *const g_gpio_ports[5] = {GPIOA, GPIOB, GPIOC, GPIOD, GPIOE};
 
@@ -98,7 +162,7 @@ static bool spin_until_bits_set(const volatile uint32_t *reg, uint32_t mask, uin
 }
 
 /* Configure one F4 GPIO pin as alternate function (RM0383 §8.4; DS10314 Table 9).
- * open_drain selects OTYPER bit; pull selects PUPDR (0 none, 1 pull-up). */
+ * CMSIS device headers expose the two AF registers as AFR[0]=AFRL, AFR[1]=AFRH. */
 static void f4_gpio_af(uint8_t port_idx, uint8_t pin, uint8_t af, bool open_drain, uint8_t pull) {
     if ((port_idx >= 5U) || (pin >= 16U)) {
         return;
@@ -110,15 +174,18 @@ static void f4_gpio_af(uint8_t port_idx, uint8_t pin, uint8_t af, bool open_drai
     reg_rmw32(&port->PUPDR, 0x3UL << shift2, (uint32_t)pull << shift2);
     reg_rmw32(&port->OTYPER, 1UL << pin, open_drain ? (1UL << pin) : 0UL);
     reg_rmw32(&port->OSPEEDR, 0x3UL << shift2, 0x2UL << shift2);
-    /* CMSIS device headers expose the two AF registers as AFR[0]=AFRL, AFR[1]=AFRH. */
-    if (pin < 8U) {
-        reg_rmw32(&port->AFR[0], 0xFUL << shift4, (uint32_t)af << shift4);
-    } else {
-        reg_rmw32(&port->AFR[1], 0xFUL << shift4, (uint32_t)af << shift4);
-    }
+    uint32_t afr_idx = (pin < 8U) ? 0U : 1U;
+    reg_rmw32(&port->AFR[afr_idx], 0xFUL << shift4, (uint32_t)af << shift4);
 }
 
 /* ---------------- clock tree ---------------- */
+
+static void blackpill_clock_set(uint32_t hz) {
+    g_clk_hz[CLK_HCLK] = hz;
+    g_clk_hz[CLK_PCLK1] = hz;
+    g_clk_hz[CLK_PCLK2] = hz;
+    SystemCoreClock = hz;
+}
 
 static void blackpill_clock_fallback(void) {
     /* HSI 16 MHz, all prescalers /1, 0 WS (RM0383 §3.4.1 reset state). */
@@ -126,72 +193,73 @@ static void blackpill_clock_fallback(void) {
     reg_rmw32(&RCC->CFGR, RCC_CFGR_HPRE_Msk | RCC_CFGR_PPRE1_Msk | RCC_CFGR_PPRE2_Msk,
               RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE2_DIV1);
     reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk, 0U);
-    g_sysclk_hz = 16000000UL;
-    g_hclk_hz = 16000000UL;
-    g_pclk1_hz = 16000000UL;
-    g_pclk2_hz = 16000000UL;
-    SystemCoreClock = g_sysclk_hz;
+    blackpill_clock_set(16000000UL);
 }
 
-static bool blackpill_clock_init(void) {
-    /* 1. Voltage scaling: enable PWR clock, select Scale 1, wait VOSRDY (RM0383 §5.4.1). */
+static bool blackpill_vos_hse_start(void) {
+    /* Voltage scaling: enable PWR clock, select Scale 1, wait VOSRDY (RM0383 §5.4.1). */
     (void)rcc_periph_enable(RCC_PERIPH_SYSCFG);
     reg_set_bits32(&RCC->APB1ENR, RCC_APB1ENR_PWREN);
     reg_rmw32(&PWR->CR, PWR_CR_VOS_Msk, PWR_CR_VOS_0 | PWR_CR_VOS_1);
     if (!spin_until_bits_set(&PWR->CSR, PWR_CSR_VOSRDY, BOARD_HSE_SPIN_LIMIT)) {
-        blackpill_clock_fallback();
         return false;
     }
-
-    /* 2. Start HSE and wait HSERDY (RM0383 §6.3.1 RCC_CR). */
+    /* Start HSE and wait HSERDY (RM0383 §6.3.1 RCC_CR). */
     reg_set_bits32(&RCC->CR, RCC_CR_HSEON);
-    if (!spin_until_bits_set(&RCC->CR, RCC_CR_HSERDY, BOARD_HSE_SPIN_LIMIT)) {
-        reg_clear_bits32(&RCC->CR, RCC_CR_HSEON);
-        blackpill_clock_fallback();
-        return false;
+    if (spin_until_bits_set(&RCC->CR, RCC_CR_HSERDY, BOARD_HSE_SPIN_LIMIT)) {
+        return true;
     }
+    reg_clear_bits32(&RCC->CR, RCC_CR_HSEON);
+    return false;
+}
 
-    /* 3. Flash latency 3 WS + ART caches before raising SYSCLK (RM0383 §3.4.1). */
-    reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk, BOARD_FLASH_LATENCY << FLASH_ACR_LATENCY_Pos);
-    reg_set_bits32(&FLASH->ACR, FLASH_ACR_PRFTEN | FLASH_ACR_ICEN | FLASH_ACR_DCEN);
-    (void)reg_read32(&FLASH->ACR);
-
-    /* 4. Configure PLL: PLLM, PLLN, PLLP=2 (00), PLLSRC=HSE, PLLQ (RM0383 §6.3.2 PLLCFGR). */
+static bool blackpill_pll_start(void) {
+    /* PLL: PLLM, PLLN, PLLP=2 (00), PLLSRC=HSE, PLLQ (RM0383 §6.3.2 PLLCFGR). */
     uint32_t pllcfgr = ((uint32_t)BOARD_PLL_M << RCC_PLLCFGR_PLLM_Pos) |
                        ((uint32_t)BOARD_PLL_N << RCC_PLLCFGR_PLLN_Pos) |
                        ((uint32_t)(BOARD_PLL_P / 2U - 1U) << RCC_PLLCFGR_PLLP_Pos) |
-                       RCC_PLLCFGR_PLLSRC_HSE |
-                       ((uint32_t)BOARD_PLL_Q << RCC_PLLCFGR_PLLQ_Pos);
+                       RCC_PLLCFGR_PLLSRC_HSE | ((uint32_t)BOARD_PLL_Q << RCC_PLLCFGR_PLLQ_Pos);
     reg_rmw32(&RCC->PLLCFGR,
               RCC_PLLCFGR_PLLM_Msk | RCC_PLLCFGR_PLLN_Msk | RCC_PLLCFGR_PLLP_Msk |
                   RCC_PLLCFGR_PLLSRC_Msk | RCC_PLLCFGR_PLLQ_Msk,
               pllcfgr);
-
-    /* 5. Prescalers: HPRE=/1, PPRE1=/2, PPRE2=/1 (RM0383 §6.3.3 CFGR). */
+    /* Prescalers: HPRE=/1, PPRE1=/2, PPRE2=/1 (RM0383 §6.3.3 CFGR). */
     reg_rmw32(&RCC->CFGR, RCC_CFGR_HPRE_Msk | RCC_CFGR_PPRE1_Msk | RCC_CFGR_PPRE2_Msk,
               RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE1_DIV2 | RCC_CFGR_PPRE2_DIV1);
-
-    /* 6. Enable PLL and wait PLLRDY. */
     reg_set_bits32(&RCC->CR, RCC_CR_PLLON);
-    if (!spin_until_bits_set(&RCC->CR, RCC_CR_PLLRDY, BOARD_PLL_SPIN_LIMIT)) {
-        reg_clear_bits32(&RCC->CR, RCC_CR_PLLON);
+    if (spin_until_bits_set(&RCC->CR, RCC_CR_PLLRDY, BOARD_PLL_SPIN_LIMIT)) {
+        return true;
+    }
+    reg_clear_bits32(&RCC->CR, RCC_CR_PLLON);
+    return false;
+}
+
+static bool blackpill_clock_init(void) {
+    if (!blackpill_vos_hse_start()) {
         blackpill_clock_fallback();
         return false;
     }
+    /* Flash latency 3 WS + ART caches before raising SYSCLK (RM0383 §3.4.1). */
+    reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk, BOARD_FLASH_LATENCY << FLASH_ACR_LATENCY_Pos);
+    reg_set_bits32(&FLASH->ACR, FLASH_ACR_PRFTEN | FLASH_ACR_ICEN | FLASH_ACR_DCEN);
+    (void)reg_read32(&FLASH->ACR);
 
-    /* 7. Switch SYSCLK to PLL and wait SWS == PLL. */
+    if (!blackpill_pll_start()) {
+        blackpill_clock_fallback();
+        return false;
+    }
+    /* Switch SYSCLK to PLL and wait SWS == PLL. */
     reg_rmw32(&RCC->CFGR, RCC_CFGR_SW_Msk, RCC_CFGR_SW_PLL);
-    if (!spin_until_bits_set(&RCC->CFGR, RCC_CFGR_SWS_Msk, BOARD_PLL_SPIN_LIMIT) ||
-        ((reg_read32(&RCC->CFGR) & RCC_CFGR_SWS_Msk) != RCC_CFGR_SWS_PLL)) {
+    bool ok = spin_until_bits_set(&RCC->CFGR, RCC_CFGR_SWS_Msk, BOARD_PLL_SPIN_LIMIT) &&
+              ((reg_read32(&RCC->CFGR) & RCC_CFGR_SWS_Msk) == RCC_CFGR_SWS_PLL);
+    if (!ok) {
         blackpill_clock_fallback();
         return false;
     }
-
-    g_sysclk_hz = BOARD_SYSCLK_HZ;
-    g_hclk_hz = BOARD_HCLK_HZ;
-    g_pclk1_hz = BOARD_PCLK1_HZ;
-    g_pclk2_hz = BOARD_PCLK2_HZ;
-    SystemCoreClock = g_sysclk_hz;
+    g_clk_hz[CLK_HCLK] = BOARD_HCLK_HZ;
+    g_clk_hz[CLK_PCLK1] = BOARD_PCLK1_HZ;
+    g_clk_hz[CLK_PCLK2] = BOARD_PCLK2_HZ;
+    SystemCoreClock = BOARD_SYSCLK_HZ;
     return true;
 }
 
@@ -213,7 +281,7 @@ void board_init(void) {
     (void)blackpill_clock_init();
 
     NVIC_SetPriority(SysTick_IRQn, 15U);
-    systick_init(g_hclk_hz);
+    systick_init(g_clk_hz[CLK_HCLK]);
 
     /* Status LED PC13: output push-pull, low speed (RM0383 §8.4 GPIOx_MODER). */
     (void)rcc_periph_enable(RCC_PERIPH_GPIOC);
@@ -223,54 +291,28 @@ void board_init(void) {
 }
 
 uint32_t board_clock_hz(board_clk_t clk) {
-    switch (clk) {
-    case BOARD_CLK_SYSCLK:
-        return g_sysclk_hz;
-    case BOARD_CLK_HCLK:
-        return g_hclk_hz;
-    case BOARD_CLK_PCLK1:
-        return g_pclk1_hz;
-    case BOARD_CLK_PCLK2:
-        return g_pclk2_hz;
-    case BOARD_CLK_PCLK3:
-    case BOARD_CLK_PCLK4:
-    case BOARD_CLK_COUNT:
-    default:
-        return 0UL; /* PCLK3/PCLK4 do not exist on F4 */
+    if (clk == BOARD_CLK_SYSCLK) {
+        return SystemCoreClock;
     }
+    if (clk == BOARD_CLK_HCLK) {
+        return g_clk_hz[CLK_HCLK];
+    }
+    if (clk == BOARD_CLK_PCLK1) {
+        return g_clk_hz[CLK_PCLK1];
+    }
+    if (clk == BOARD_CLK_PCLK2) {
+        return g_clk_hz[CLK_PCLK2];
+    }
+    return 0UL; /* PCLK3/PCLK4 do not exist on F4 */
 }
 
 uint32_t board_periph_clock_hz(mdrv_periph_t p, uint8_t instance) {
-    switch (p) {
-    case MDRV_PERIPH_UART:
-        if ((instance == 1U) || (instance == 6U)) {
-            return g_pclk2_hz; /* USART1/6 on APB2 */
+    for (size_t i = 0U; i < BOARD_CLK_TABLE_LEN; i++) {
+        if ((k_clk_table[i].periph == (uint8_t)p) && (k_clk_table[i].instance == instance)) {
+            return g_clk_hz[k_clk_table[i].clk];
         }
-        if (instance == 2U) {
-            return g_pclk1_hz; /* USART2 on APB1 */
-        }
-        return 0UL;
-    case MDRV_PERIPH_SPI:
-        if ((instance == 1U) || (instance == 4U) || (instance == 5U)) {
-            return g_pclk2_hz; /* SPI1/4/5 on APB2 */
-        }
-        if ((instance == 2U) || (instance == 3U)) {
-            return g_pclk1_hz; /* SPI2/3 on APB1 */
-        }
-        return 0UL;
-    case MDRV_PERIPH_I2C:
-        if ((instance >= 1U) && (instance <= 3U)) {
-            return g_pclk1_hz; /* I2C1/2/3 on APB1 */
-        }
-        return 0UL;
-    case MDRV_PERIPH_DMA:
-        return (instance <= 1U) ? g_hclk_hz : 0UL;
-    case MDRV_PERIPH_CAN:
-        return 0UL; /* STM32F411 has no CAN controller */
-    case MDRV_PERIPH_COUNT:
-    default:
-        return 0UL;
     }
+    return 0UL;
 }
 
 uint32_t board_tick_ms(void) {
@@ -278,49 +320,19 @@ uint32_t board_tick_ms(void) {
 }
 
 void board_pinmux(mdrv_periph_t p, uint8_t instance) {
-    /* AF numbers from DS10314 Rev 8 Table 9; only UFQFPN48-bonded pins are used.
-     * USART6 PA11/PA12 and I2C2/I2C3/SPI4/SPI5 pins are not usable on the WeAct
-     * UFQFPN48 board (USB / not bonded) and are intentionally not configured. */
-    switch (p) {
-    case MDRV_PERIPH_UART:
+    uint32_t port_mask = 0U;
+    for (size_t i = 0U; i < BOARD_PIN_TABLE_LEN; i++) {
+        if ((k_pin_table[i].periph == (uint8_t)p) && (k_pin_table[i].instance == instance)) {
+            f4_gpio_af(k_pin_table[i].port, k_pin_table[i].pin, k_pin_table[i].af,
+                       k_pin_table[i].open_drain != 0U, k_pin_table[i].pull);
+            port_mask |= 1UL << k_pin_table[i].port;
+        }
+    }
+    if ((port_mask & 0x1UL) != 0U) {
         (void)rcc_periph_enable(RCC_PERIPH_GPIOA);
-        if (instance == 1U) { /* PA9 TX, PA10 RX, AF7 */
-            f4_gpio_af(0U, 9U, 7U, false, 0U);
-            f4_gpio_af(0U, 10U, 7U, false, 1U);
-        } else if (instance == 2U) { /* PA2 TX, PA3 RX, AF7 */
-            f4_gpio_af(0U, 2U, 7U, false, 0U);
-            f4_gpio_af(0U, 3U, 7U, false, 1U);
-        }
-        break;
-    case MDRV_PERIPH_SPI:
-        (void)rcc_periph_enable(RCC_PERIPH_GPIOA);
+    }
+    if ((port_mask & 0x2UL) != 0U) {
         (void)rcc_periph_enable(RCC_PERIPH_GPIOB);
-        if (instance == 1U) { /* PA5 SCK, PA6 MISO, PA7 MOSI, AF5 */
-            f4_gpio_af(0U, 5U, 5U, false, 0U);
-            f4_gpio_af(0U, 6U, 5U, false, 0U);
-            f4_gpio_af(0U, 7U, 5U, false, 0U);
-        } else if (instance == 2U) { /* PB13 SCK, PB14 MISO, PB15 MOSI, AF5 */
-            f4_gpio_af(1U, 13U, 5U, false, 0U);
-            f4_gpio_af(1U, 14U, 5U, false, 0U);
-            f4_gpio_af(1U, 15U, 5U, false, 0U);
-        } else if (instance == 3U) { /* PB3 SCK, PB4 MISO, PB5 MOSI, AF6 (JTAG pins released) */
-            f4_gpio_af(1U, 3U, 6U, false, 0U);
-            f4_gpio_af(1U, 4U, 6U, false, 0U);
-            f4_gpio_af(1U, 5U, 6U, false, 0U);
-        }
-        break;
-    case MDRV_PERIPH_I2C:
-        (void)rcc_periph_enable(RCC_PERIPH_GPIOB);
-        if (instance == 1U) { /* PB6 SCL, PB7 SDA, AF4 open-drain + external pull-ups */
-            f4_gpio_af(1U, 6U, 4U, true, 1U);
-            f4_gpio_af(1U, 7U, 4U, true, 1U);
-        }
-        break;
-    case MDRV_PERIPH_DMA:
-    case MDRV_PERIPH_CAN:
-    case MDRV_PERIPH_COUNT:
-    default:
-        break;
     }
 }
 
@@ -353,7 +365,8 @@ bool board_i2c_recover(uint8_t instance) {
         return false;
     }
     (void)rcc_periph_enable(RCC_PERIPH_GPIOB);
-    reg_rmw32(&GPIOB->MODER, (0x3UL << (6U * 2U)) | (0x3UL << (7U * 2U)), 0x1UL << (6U * 2U) | 0x1UL << (7U * 2U));
+    reg_rmw32(&GPIOB->MODER, (0x3UL << (6U * 2U)) | (0x3UL << (7U * 2U)),
+              (0x1UL << (6U * 2U)) | (0x1UL << (7U * 2U)));
     reg_set_bits32(&GPIOB->OTYPER, (1UL << 6U) | (1UL << 7U));
     reg_write32(&GPIOB->BSRR, GPIO_BSRR_BS6 | GPIO_BSRR_BS7);
     for (uint32_t i = 0U; i < 9U; i++) {
