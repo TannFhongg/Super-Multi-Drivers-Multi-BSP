@@ -136,3 +136,63 @@ muxes and document them in `docs/design/clock-tree-h743vit6.md`. Until A2 answer
 ## 6. Response
 
 A2: append `Status: Accepted | Rejected` and any signature deviations below this line.
+
+---
+
+### A2 Drivers Response
+
+- **Status**: Accepted (with the signature/behaviour notes below; all deviations are additive)
+- **Date**: 2026-12-18
+- **Delivered in `src/port/common/`** (commit `feat(port): add register, RCC, NVIC and cache helpers`):
+  1. `reg.h`: `reg_read32`, `reg_write32`, `reg_rmw32(addr, clear_mask, set_mask)`,
+     `reg_set_bits32`, `reg_clear_bits32` exactly as requested (`volatile uint32_t *`,
+     no barrier inside, no cast dropping `volatile`). Additive helpers:
+     `reg_read_masked32`, `reg_write_masked32`, `reg_wait_bits32(addr, mask, expected,
+     timeout_ms, tick_fn)` (caller passes `board_tick_ms` or a fake tick; no time source
+     inside `reg.h`). Under `MDRV_HOST_TEST=1` all helpers delegate to A3's
+     `mdrv_reg_shim_*`.
+  2. `rcc_periph.h`: `rcc_periph_enable(rcc_periph_t p)`, `rcc_periph_disable(p)`,
+     `rcc_periph_reset_pulse(p)` returning `bool` (`false` when the instance has no
+     clock/reset bit on the compiled family). `rcc_periph_t` is a private enum in
+     `src/port/common/` (not `mdrv_periph_t`) because `mdrv_periph_t` has no instance
+     granularity and does not cover GPIO ports/AFIO/SYSCFG that the BSP needs. Requested
+     BSP usage: `rcc_periph_enable(RCC_PERIPH_GPIOA)` etc.; for remap on F1 also
+     `rcc_periph_enable(RCC_PERIPH_AFIO)`, for F4/H7 `rcc_periph_enable(RCC_PERIPH_SYSCFG)`.
+     Table is per family with offsets from the CMSIS `RCC_TypeDef` layout and bit
+     positions from the CMSIS macros; RM sections are cited in the header.
+  3. `nvic.h`: `nvic_enable_irq`, `nvic_disable_irq`, `nvic_set_priority`,
+     `nvic_clear_pending`, `nvic_set_priority_grouping`, `nvic_system_reset` exactly as
+     requested (`uint32_t irqn`, `uint8_t priority`).
+  4. `cache.h`: `cache_dcache_clean`, `cache_dcache_invalidate`,
+     `cache_dcache_clean_invalidate` exactly as requested; no-op on M3/M4, CMSIS-Core
+     `SCB_*DCache_by_Addr` on M7, no-op (host hooks) under `MDRV_HOST_TEST`.
+  5. `mdrv_cmsis.h`: new single include point for the family device header; it also
+     defines `STM32F103xB` / `STM32F411xE` / `STM32H743xx` if the build did not. If A1's
+     CMake already sets the device macro, the `#ifndef` guard is a no-op.
+- **H7 kernel clocks**: confirmed against RM0433 Rev 9 §8.5.8 (Table 60), §8.7.20
+  (RCC_D2CCIP1R), §8.7.21 (RCC_D2CCIP2R), §8.7.22 (RCC_D3CCIPR) and §8.5.10; full table
+  and constraints are in `docs/hw/clock-requirements.md`. Summary for `board_init()`:
+  - I2C1–3: `I2C123SEL=000` -> `rcc_pclk1` (reset default). I2C4: `I2C4SEL=00` -> `rcc_pclk4`.
+  - SPI1–3: `SPI123SEL` reset default is `000` = **pll1_q_ck**, not pclk2. Either keep
+    `pll1_q_ck` and report its real frequency, or set `SPI123SEL` to an allowed source;
+    note `pclk2` is not one of the SPI123SEL options (options are pll1_q, pll2_p,
+    pll3_p, I2S_CKIN, per_ck). SPI4/5: `SPI45SEL=000` -> APB clock (reset default).
+    SPI6: `SPI6SEL=000` -> `rcc_pclk4`.
+  - USART1/6: `USART16SEL=000` -> `rcc_pclk2`; USART2/3, UART4/5/7/8:
+    `USART234578SEL=000` -> `rcc_pclk1` (both reset defaults).
+  - FDCAN: `FDCANSEL` reset default `00` = `hse_ck`; `01` = `pll1_q_ck`; `10` =
+    `pll2_q_ck`. Requested: `pll1_q_ck` (or hse_ck) with a frequency that divides
+    cleanly into the target bitrate; `board_periph_clock_hz(MDRV_PERIPH_CAN, n)` must
+    return `fdcan_ker_ck`.
+  - DMA1/2: no kernel clock; DMAMUX1 is clocked by `DMA1EN`/`DMA2EN` (RM0433 §8.7.41),
+    DMAMUX2 by `BDMAEN` (§8.7.43); there is no separate DMAMUX enable bit.
+- **BSP hooks**: `board_i2c_recover(uint8_t instance)` returning `bool` is accepted as
+  declared in `include/mdrv/board.h`; the I2C port calls it through a weak default hook
+  (see `REQ-DRV-ARCH-001`). `board_periph_clock_hz(MDRV_PERIPH_*, instance)` is the
+  single clock contract used by every driver at init; `board_tick_ms()` is passed into
+  `reg_wait_bits32()` for all polling waits.
+- **CAN1/USB on BluePill**: confirmed RM0008 §24.3 / §23.2: USB and CAN share one
+  512-byte SRAM and cannot be used concurrently. `docs/hw/pinmap-bluepill.md` records
+  the PA11/PA12 (CAN1/USB) conflict and the PB8/PB9 CAN remap option.
+- **Open**: `REQ-DRV-ARCH-001` (API v0.1 semantic review) and `REQ-DRV-ARCH-002`
+  (port file list + compile flags) are filed in this branch.

@@ -1,0 +1,50 @@
+# Code ownership — mirrors 00_SHARED_CONTEXT.md §6 (A1 Architect / A2 Drivers / A3 Quality)
+
+# A1 Architect
+/include/                    @a1-architect
+/src/core/                   @a1-architect
+/boards/                     @a1-architect
+/third_party/                @a1-architect
+/CMakeLists.txt              @a1-architect
+/CMakePresets.json           @a1-architect
+/cmake/toolchain-*.cmake     @a1-architect
+/cmake/boards.cmake          @a1-architect
+/cmake/caps.cmake            @a1-architect
+/cmake/caps.h.in             @a1-architect
+/docs/adr/                   @a1-architect
+/docs/design/                @a1-architect
+/AGENTS.md                   @a1-architect
+/CODEOWNERS                  @a1-architect
+/CHANGELOG.md                @a1-architect
+
+# A2 Drivers
+/src/i2c/                    @a2-drivers
+/src/spi/                    @a2-drivers
+/src/uart/                   @a2-drivers
+/src/dma/                    @a2-drivers
+/src/can/                    @a2-drivers
+/src/port/                   @a2-drivers
+/examples/                   @a2-drivers
+/docs/hw/                    @a2-drivers
+/tests/unit/drivers/         @a2-drivers
+
+# A3 Quality
+/tests/support/              @a3-quality
+/tests/mocks/                @a3-quality
+/tests/models/               @a3-quality
+/tests/static/               @a3-quality
+/tests/fuzz/                 @a3-quality
+/tests/hil/                  @a3-quality
+/tests/unit/core/            @a3-quality
+/tests/unit/tools/           @a3-quality
+/tools/                      @a3-quality
+/ci/                         @a3-quality
+/.github/                    @a3-quality
+/.clang-format               @a3-quality
+/.clang-tidy                 @a3-quality
+/.editorconfig               @a3-quality
+/.pre-commit-config.yaml     @a3-quality
+/cmake/warnings.cmake        @a3-quality
+/cmake/sanitizers.cmake      @a3-quality
+/cmake/coverage.cmake        @a3-quality
+/docs/quality/               @a3-quality

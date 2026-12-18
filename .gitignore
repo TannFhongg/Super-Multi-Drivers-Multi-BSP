@@ -1,0 +1,25 @@
+# Build directories and compiler/coverage outputs
+build/
+build-*/
+out/
+*.gcda
+*.gcno
+*.gcov
+coverage.xml
+coverage.html
+compile_commands.json
+*.su
+
+# Python / tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.venv-ci/
+reports/
+
+# Local editor/OS files
+.DS_Store
+Thumbs.db
