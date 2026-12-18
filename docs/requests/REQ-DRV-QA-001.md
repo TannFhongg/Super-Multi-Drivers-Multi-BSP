@@ -117,4 +117,3 @@ the logic) so A3 can implement `tests/mocks/port/fake_dma_port.c` and
   `rcc_periph.h` compile against the shadow struct.
 - Reminder from the review: `mdrv_host_nvic_set_priority` receives the **unshifted**
   logical priority 0..15 (CMSIS shifts internally on target).
-

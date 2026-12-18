@@ -24,8 +24,10 @@ No kernel-clock mux: peripherals are clocked by the APB/AHB bus they sit on.
 - I2C v1: `FREQ` field requires 2..50 MHz PCLK1; Sm needs PCLK1 >= 2 MHz, Fm needs
   PCLK1 >= 4 MHz (RM0008 §26.6.8, DS5319 Table 41 note 2).
 - USART v1: BRR formula uses PCLK1/PCLK2 (`baud = f_CK / BRR` for OVER16, RM0008
-  §27.3.4); `USARTDIV >= 16` limits the maximum baud to `f_CK / 16` (RM0383 §19.3.4:
-  "the maximum speed is limited to maximum fPCLK/16"); OVER8 is not available on F1.
+  §27.3.4); fractional `USARTDIV >= 1` (i.e. raw `BRR >= 0x10`) limits the maximum baud
+  to `f_CK / 16` (RM0383 §19.3.4: "the maximum speed is limited to maximum fPCLK/16");
+  OVER8 is not available on F1. RM0008 does not state a numeric USARTDIV minimum; the
+  fPCLK/16 limit is the operative bound (see `timing-uart.md` §2).
 - CAN bxCAN: APB1 clock; timing formula in `timing-can.md`.
 - A1's proposed clock tree (00 §2, 01 §3): HSE 8 MHz → PLL ×9 = 72 MHz, APB1 = /2
   (36 MHz), APB2 = /1 (72 MHz). Drivers read the resulting frequencies via
@@ -45,9 +47,10 @@ No kernel-clock mux: peripherals use PCLK1/PCLK2.
 - I2C v1 `FREQ` 2..50 MHz: PCLK1 = 50 MHz fits the 50 MHz limit exactly; at PCLK1 =
   50 MHz the 400 kHz fast mode gives CCR = round(50e6/(3*400e3)) = 42 (`timing-i2c.md`).
 - USART v1 supports `OVER8` on F4 (RM0383 §19.3.4, §19.6.4): with OVER8=1 the maximum
-  speed is `f_CK / 8`; `USARTDIV >= 16` applies to both modes (RM0433 §48.5.7 states
-  this explicitly for the same IP; RM0383 §19.3.4 gives the fPCLK/16 and fPCLK/8
-  limits).
+  speed is `f_CK / 8` (fractional `USARTDIV >= 1`, raw `BRR >= 0x10`); RM0383 gives
+  the fPCLK/16 and fPCLK/8 limits directly and states no numeric USARTDIV minimum.
+  The H7 rule (RM0433 §48.5.7 "USARTDIV >= 16" as the raw BRR value) is documented
+  separately in `timing-uart.md` §1/§2.
 - No CAN on F411 (`MDRV_HAS_CAN=0`).
 
 ## 3. H7 (H743VIT6, STM32H743VIT6) — kernel-clock muxes
@@ -90,10 +93,15 @@ Constraints the driver checks at init (`MDRV_ERR_ARG` on failure):
   t_HIGH`; `t_PCLK < (4/3) * t_SCL`; ES0392 2.19.3: `i2c_ker_ck >= 4 MHz` (Sm), `>= 10
   MHz` (Fm), `>= 20 MHz` (Fm+). With pclk1 = 120 MHz these are met for 100 kHz /
   400 kHz / 1 MHz.
-- **USART (RM0433 §48.5.7, p. 2034)**: `USARTDIV >= 16` where `BRR = USARTDIV` for
-  OVER8=0 and `raw = 16 * USARTDIV` for OVER8=1 (so `raw >= 16`); the max baud with
-  `PRESC = /1` is `usart_ker_ck / 16` (OVER16) or `usart_ker_ck / 8` (OVER8); PRESC
-  values `/1../256` (RM0433 §48.8.14). `baud = usart_ker_ck_pres / BRR` (OVER16).
+- **USART (RM0433 §48.5.7, p. 2034)**: "In case of oversampling by 16 and 8,
+  USARTDIV must be greater than or equal to 16." This is the **raw BRR register value
+  >= 16 (0x10)** in both modes (for OVER8=0, `BRR = USARTDIV`; for OVER8=1,
+  `BRR[15:4] = USARTDIV[15:4]`, `BRR[2:0] = USARTDIV[3:0] >> 1` — RM0433 §48.8.5), NOT
+  `16 * USARTDIV >= 16` for OVER8=1 (RM0433's own example `48 MHz / 921 600 OVER8`
+  has `BRR = 0x64`). With `PRESC = /1` the max baud is `usart_ker_ck / 16` (OVER16,
+  `D >= 16`) or `usart_ker_ck / 8` (OVER8, `D >= 8`, `mantissa >= 1`); PRESC values
+  `/1../256` (RM0433 §48.8.14). `baud = usart_ker_ck_pres / D`, `D = BRR` (OVER16) or
+  `D = 8*mantissa + frac3` (OVER8).
 - **SPI**: `SCK = spi_ker_ck / 2^(MBR+1) <= max_sck_hz`.
 - **FDCAN (RM0433 §56.5.7)**: `tq = (NBRP+1)/fdcan_ker_ck`, bit time in 4..81 tq; the
   clock must be known exactly so the bitrate/sample point are exact. With

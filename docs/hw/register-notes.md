@@ -237,8 +237,8 @@ offsets. No `USART1->CR1`-style dereference is spread across the code; the CMSIS
   `DMAMUX1_CxCR` (channel x = 0..7 for DMA1, 8..15 for DMA2; RM0433 §17.3.2).
 - `DMAMUX1_CxCR`: `DMAREQ_ID[6:0]` bits 6:0, `SOIE`(8), `EGE`(9), `SE`(16),
   `SPOL[1:0]` bits 17:18, `NBREQ[4:0]` bits 19:23, `SYNC_ID[2:0]` bits 24:26
-  (RM0433 §17.6.1, §17.4.4). Request line 0 = no request; lines 1..107 = Table 124
-  (see `dma-map.md`).
+  (RM0433 §17.6.1, §17.4.4). Request line 0 = no request; Table 124 numbers inputs
+  1..115 (116..127 `Reserved`), see `dma-map.md`.
 - DMA1/DMA2 clocks: `RCC_AHB1ENR.DMA1EN/DMA2EN` enable DMA and DMAMUX1 together
   (RM0433 §8.7.41); BDMA/DMAMUX2 via `RCC_AHB4ENR.BDMAEN` (§8.7.43).
 - DMA1/DMA2 cannot access DTCM/ITCM (RM0433 §2.1.6 "DMA1 and DMA2 controllers");

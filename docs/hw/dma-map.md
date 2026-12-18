@@ -55,7 +55,8 @@ use the same stream, regardless of their CHSEL value** (RM0383 §9.3.3, §9.3.5:
 stream is the transfer engine; `CHSEL` only picks which request line it listens to).
 Two peripherals requesting the same (stream, channel) are therefore always in conflict,
 and so are two peripherals using the same stream on different channels (e.g. SPI1_TX
-stream 2 ch 2 vs SPI5_RX stream 2 ch 3). The same request may appear on several
+on stream 2 ch 2 and SPI1_RX on stream 2 ch 3 — RM0383 Table 28; or SPI5_RX on
+stream 3 ch 2 and SPI1_TX on stream 3 ch 3). The same request may appear on several
 (stream, channel) pairs — the driver chooses one; conflict detection is on the stream
 (per controller), not on the channel.
 
@@ -104,7 +105,7 @@ Driver-relevant choices on DMA2:
 | USART6 | (6, ch5) or (7, ch5) | (1, ch5) or (2, ch5) |
 | SPI1 | (2, ch2), (3, ch3), (5, ch3) | (0, ch3), (2, ch3) |
 | SPI4 | (1, ch4), (4, ch5) | (0, ch4), (3, ch5), (4, ch4) |
-| SPI5 | (4, ch2) or (5, ch5) | (3, ch2), (5, ch7) |
+| SPI5 | (4, ch2), (5, ch5) or (6, ch7) | (3, ch2) or (5, ch7) |
 
 MEM2MEM on F4: **DMA2 only** (RM0383 §9.3.6: "Only the DMA2 controller is able to
 perform memory-to-memory transfers", confirmed by the footnote to Figure 26: the DMA1
@@ -115,14 +116,19 @@ FIFO modes is not allowed (RM0383 §9.3.6).
 
 - DMAMUX1 channels 0..7 ↔ DMA1 streams 0..7; channels 8..15 ↔ DMA2 streams 0..7.
 - Any stream can select any request line through `DMAMUX1_CxCR.DMAREQ_ID[6:0]`
-  (0 = no request; 1..107 per Table 124).
+  (0 = no request; Table 124 numbers inputs 1..115, with 116..127 `Reserved` and two
+  trailing `-` rows; `Reserved` entries must not be programmed). Table 125 duplicates
+  Table 124 in RM0433 Rev 9 (same content).
 - Requests are **not** tied to a stream, so the driver picks a free stream and programs
   the request line; conflicts are on the stream (per controller), not on the request.
 - `DMAMUX1` is clocked by `DMA1EN`/`DMA2EN` (RM0433 §8.7.41).
 - DMAMUX1 request line numbers for USART/UART (Table 124): usart1 41/42, usart2 43/44,
   usart3 45/46, uart4 63/64, uart5 65/66, usart6 71/72, uart7 79/80, uart8 81/82 (RX/TX).
-  They are not contiguous: lines 47–70 and 73–78 are timers, DAC, SPI3, I2C3, DCML, etc.
-  See `open-questions.md` OQ-17 for the ES0392 2.20.4 bit-20 workaround scoping.
+  They are not one contiguous block: 47–53 TIM8, 54 Reserved, 55–60 TIM5, 61–62 SPI3,
+  63–66 UART4/5, 67–68 DAC, 69–70 TIM6/7, 71–72 USART6, 73–74 I2C3, 75 DCMI, 76–78
+  CRYP/HASH, 79–82 UART7/8, 83–86 SPI4/5, 87–94 SAI/SWPMI/SPDIFRX, 95–100 HR_REQ,
+  101–104 DFSDM1, 105–112 TIM15/16/17, 113–114 SAI3, 115 ADC3. See `open-questions.md`
+  OQ-17 for the ES0392 2.20.4 bit-20 workaround scoping (USART/UART lines only).
 
 Driver-relevant request lines (RM0433 Table 124):
 
