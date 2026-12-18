@@ -257,6 +257,12 @@ if(MDRV_BUILD_TESTS)
   if(MDRV_CROSS_BUILD)
     message(FATAL_ERROR "MDRV_BUILD_TESTS=ON is host-only and cannot be combined with a board cross build")
   endif()
+  # C++17 is needed for the public-header compatibility checks and the C++17
+  # harness tests owned by A3 (tests/CMakeLists.txt only adds them when CXX is loaded).
+  enable_language(CXX)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_CXX_EXTENSIONS OFF)
   enable_testing()
   add_subdirectory(tests)
 endif()
