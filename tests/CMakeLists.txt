@@ -6,6 +6,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(MDRV_TESTS_STANDALONE ON)
     project(mdrv_tests LANGUAGES C CXX)
     set(CMAKE_C_STANDARD 11)
     set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -21,6 +22,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     include("${MDRV_REPO_ROOT}/cmake/coverage.cmake")
     enable_testing()
 else()
+    set(MDRV_TESTS_STANDALONE OFF)
     set(MDRV_REPO_ROOT "${CMAKE_SOURCE_DIR}")
 endif()
 
@@ -98,41 +100,72 @@ if(CMAKE_CXX_COMPILER_LOADED)
     )
 endif()
 
-# Register static negative-compile check suite wired to CMake's compilers and per-family caps
-find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_FOUND)
-    set(_neg_args
-        "${MDRV_REPO_ROOT}/tools/check_negative_compile.py"
+# Register static negative-compile and header checks wired to CMake's compilers
+# and per-family generated caps include paths. Python3 is REQUIRED so static
+# tests can never silently disappear from CTest.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+set(_neg_args
+    "${MDRV_REPO_ROOT}/tools/check_negative_compile.py"
+    "--root" "${MDRV_REPO_ROOT}"
+    "--cc" "${CMAKE_C_COMPILER}"
+)
+if(CMAKE_CXX_COMPILER_LOADED AND CMAKE_CXX_COMPILER)
+    list(APPEND _neg_args "--cxx" "${CMAKE_CXX_COMPILER}")
+endif()
+if(MDRV_GENERATED_INCLUDE_DIR)
+    if(NOT IS_DIRECTORY "${MDRV_GENERATED_INCLUDE_DIR}")
+        message(FATAL_ERROR "MDRV_GENERATED_INCLUDE_DIR does not exist: ${MDRV_GENERATED_INCLUDE_DIR}")
+    endif()
+    list(APPEND _neg_args "-I" "${MDRV_GENERATED_INCLUDE_DIR}")
+endif()
+
+set(_hdr_extra_incs "")
+foreach(_fam IN ITEMS f1 f4 h7)
+    string(TOUPPER "${_fam}" _fam_up)
+    set(_fam_dir "${MDRV_CAPS_${_fam_up}_INCLUDE_DIR}")
+    if(NOT _fam_dir AND EXISTS "${CMAKE_BINARY_DIR}/generated/${_fam}/include")
+        set(_fam_dir "${CMAKE_BINARY_DIR}/generated/${_fam}/include")
+    endif()
+    if(_fam_dir)
+        if(NOT EXISTS "${_fam_dir}/mdrv/caps.h")
+            message(FATAL_ERROR "Family ${_fam_up} caps include path missing mdrv/caps.h: ${_fam_dir}")
+        endif()
+        list(APPEND _neg_args "--family-include" "${_fam}=${_fam_dir}")
+        list(APPEND _hdr_extra_incs "-I" "${_fam_dir}")
+    endif()
+endforeach()
+
+if(MDRV_TESTS_STANDALONE AND NOT EXISTS "${MDRV_REPO_ROOT}/include/mdrv")
+    list(APPEND _neg_args "--pre-skeleton")
+endif()
+
+add_test(
+    NAME static_negative_compile
+    COMMAND "${Python3_EXECUTABLE}" ${_neg_args}
+)
+set_tests_properties(static_negative_compile PROPERTIES TIMEOUT 60)
+
+if(EXISTS "${MDRV_REPO_ROOT}/include/mdrv" OR NOT MDRV_TESTS_STANDALONE)
+    set(_hdr_args
+        "${MDRV_REPO_ROOT}/tools/check_headers.py"
         "--root" "${MDRV_REPO_ROOT}"
+        "--include-dir" "${MDRV_REPO_ROOT}/include"
         "--cc" "${CMAKE_C_COMPILER}"
     )
     if(CMAKE_CXX_COMPILER_LOADED AND CMAKE_CXX_COMPILER)
-        list(APPEND _neg_args "--cxx" "${CMAKE_CXX_COMPILER}")
+        list(APPEND _hdr_args "--cxx" "${CMAKE_CXX_COMPILER}")
     endif()
     if(MDRV_GENERATED_INCLUDE_DIR)
-        list(APPEND _neg_args "-I" "${MDRV_GENERATED_INCLUDE_DIR}")
+        list(APPEND _hdr_args "-I" "${MDRV_GENERATED_INCLUDE_DIR}")
+    elseif(_hdr_extra_incs)
+        list(APPEND _hdr_args ${_hdr_extra_incs})
     endif()
-
-    foreach(_fam IN ITEMS f1 f4 h7)
-        string(TOUPPER "${_fam}" _fam_up)
-        set(_fam_dir "${MDRV_CAPS_${_fam_up}_INCLUDE_DIR}")
-        if(NOT _fam_dir AND EXISTS "${CMAKE_BINARY_DIR}/generated/${_fam}/include")
-            set(_fam_dir "${CMAKE_BINARY_DIR}/generated/${_fam}/include")
-        endif()
-        if(_fam_dir)
-            list(APPEND _neg_args "--family-include" "${_fam}=${_fam_dir}")
-        endif()
-    endforeach()
-
-    if(NOT EXISTS "${MDRV_REPO_ROOT}/include/mdrv")
-        list(APPEND _neg_args "--pre-skeleton")
-    endif()
-
     add_test(
-        NAME static_negative_compile
-        COMMAND "${Python3_EXECUTABLE}" ${_neg_args}
+        NAME static_public_headers
+        COMMAND "${Python3_EXECUTABLE}" ${_hdr_args}
     )
-    set_tests_properties(static_negative_compile PROPERTIES TIMEOUT 60)
+    set_tests_properties(static_public_headers PROPERTIES TIMEOUT 60)
 endif()
 
 # Integrated P1+ hook: core tests (A3) and driver unit tests (A2)

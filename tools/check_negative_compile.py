@@ -2,12 +2,13 @@
 
 Owned by Agent 3 (Quality). Implements 03_AGENT_QUALITY.md §4.7.
 Each test file in tests/static/negative/ must contain metadata comments:
-  // EXPECT_FAIL: <regex matching structured compiler diagnostic message>
+  // EXPECT_FAIL: <regex matching EVERY extracted compiler error diagnostic>
 Optional directives:
-  // EXPECT_IDENT: <exact identifier required in the matching diagnostic message>
-  // FORBID_DIAG: <regex of unrelated diagnostics that must never satisfy the test>
+  // EXPECT_IDENT: <comma-separated exact identifier(s) required on every error line>
+  // FORBID_DIAG: <regex of forbidden diagnostics>
   // POSITIVE_CONTROL: <relative path to valid counterpart compiled as sanity control>
-  // FAMILY: f1|f4|h7 (selects family macro + per-family generated caps dir)
+  //                   (repeatable)
+  // FAMILY: f1|f4|h7 (selects MDRV_FAMILY_* + per-family generated caps dir)
   // STD: c11|c++17
   // FLAGS: <space-separated extra compiler flags>
   // REQUIRE_HEADER: <relative path under include/, skipped ONLY in --pre-skeleton mode
@@ -44,10 +45,10 @@ _STD_RE = re.compile(r"^\s*//\s*STD:\s*(c11|c\+\+17)\s*$")
 _FLAGS_RE = re.compile(r"^\s*//\s*FLAGS:\s*(.+)$")
 _REQ_HDR_RE = re.compile(r"^\s*//\s*REQUIRE_HEADER:\s*(.+)$")
 
-# Extracts ONLY the diagnostic message payload from GCC/Clang/G++ compiler lines,
-# stripping file paths, line/column numbers, echoed source lines, and `note:` lines.
-_DIAG_LINE_RE = re.compile(
-    r"^(?:[A-Za-z]:)?[^:\r\n]+:\d+:(?:\d+:)?\s*(?:fatal\s+error|error|warning):\s*(?P<msg>.+)$"
+# Extracts ONLY actual compiler error payloads (`fatal error:` or `error:`),
+# excluding `warning:`, `note:`, file paths, line/col numbers, and echoed source lines.
+_DIAG_ERROR_RE = re.compile(
+    r"^(?:[A-Za-z]:)?[^:\r\n]+:\d+:(?:\d+:)?\s*(?:fatal\s+error|error):\s*(?P<msg>.+)$"
 )
 
 _DISALLOWED_GENERIC_ALTS = frozenset({"error", "warning", "failed", "fail", ".*", ".+"})
@@ -60,7 +61,7 @@ class CaseDirectives:
     expect_fail: str | None
     expect_ident: str | None
     forbid_diag: str | None
-    positive_control: str | None
+    positive_controls: list[str]
     family: str | None
     std: str
     extra_flags: list[str]
@@ -91,13 +92,13 @@ def _parse_directives(path: Path) -> CaseDirectives:
     expect_fail: str | None = None
     expect_ident: str | None = None
     forbid_diag: str | None = None
-    positive_control: str | None = None
+    positive_controls: list[str] = []
     family: str | None = None
     std = "c++17" if path.suffix.lower() in {".cpp", ".cc", ".cxx"} else "c11"
     extra_flags: list[str] = []
     req_headers: list[str] = []
 
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[:40]:
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines()[:45]:
         if m := _EXPECT_RE.match(line):
             expect_fail = m.group(1).strip()
         elif m := _IDENT_RE.match(line):
@@ -105,7 +106,7 @@ def _parse_directives(path: Path) -> CaseDirectives:
         elif m := _FORBID_RE.match(line):
             forbid_diag = m.group(1).strip()
         elif m := _POS_CTRL_RE.match(line):
-            positive_control = m.group(1).strip()
+            positive_controls.append(m.group(1).strip())
         elif m := _FAMILY_RE.match(line):
             family = m.group(1).strip()
         elif m := _STD_RE.match(line):
@@ -119,7 +120,7 @@ def _parse_directives(path: Path) -> CaseDirectives:
         expect_fail=expect_fail,
         expect_ident=expect_ident,
         forbid_diag=forbid_diag,
-        positive_control=positive_control,
+        positive_controls=positive_controls,
         family=family,
         std=std,
         extra_flags=extra_flags,
@@ -129,7 +130,6 @@ def _parse_directives(path: Path) -> CaseDirectives:
 
 def _validate_expect_pattern(expect: str) -> str | None:
     """Reject overly generic patterns like bare `error` or `.*`."""
-    # Split top-level alternatives outside parentheses
     alts: list[str] = []
     buf: list[str] = []
     depth = 0
@@ -160,11 +160,11 @@ def _validate_expect_pattern(expect: str) -> str | None:
     return None
 
 
-def extract_diagnostic_messages(compiler_output: str) -> list[str]:
-    """Extract only structured compiler diagnostic message bodies."""
+def extract_error_diagnostics(compiler_output: str) -> list[str]:
+    """Extract only actual compiler error message bodies (not warnings, paths, or source)."""
     messages: list[str] = []
     for raw in compiler_output.splitlines():
-        m = _DIAG_LINE_RE.match(raw.strip())
+        m = _DIAG_ERROR_RE.match(raw.strip())
         if m:
             msg = (
                 m.group("msg")
@@ -225,6 +225,61 @@ def _missing_required_headers(req_headers: list[str], inc_dirs: list[Path]) -> l
     return [h for h in req_headers if not any((d / h).is_file() for d in inc_dirs)]
 
 
+def _validate_include_paths(
+    include_dirs: list[Path],
+    family_includes: dict[str, Path],
+) -> str | None:
+    for inc in include_dirs:
+        if not inc.is_dir():
+            return f"Configured -I include directory does not exist: {inc}"
+    for fam, inc in sorted(family_includes.items()):
+        if not inc.is_dir():
+            return f"Configured --family-include directory for '{fam}' does not exist: {inc}"
+        if not (inc / "mdrv" / "caps.h").is_file():
+            return f"Configured --family-include '{fam}' missing mdrv/caps.h: {inc}"
+    return None
+
+
+def _run_positive_controls(
+    case_path: Path,
+    case_rel: str,
+    d: CaseDirectives,
+    fam_incs: dict[str, Path],
+    base_inc_dirs: list[Path],
+    cc: str | None,
+    cxx: str | None,
+) -> NegativeCaseResult | None:
+    for pos_rel in d.positive_controls:
+        pos_path = (case_path.parent / pos_rel).resolve()
+        if not pos_path.is_file():
+            return NegativeCaseResult(
+                case_rel, "error", f"Missing POSITIVE_CONTROL file: {pos_rel}"
+            )
+        pos_d = _parse_directives(pos_path)
+        pos_fam = pos_d.family or d.family
+        pos_inc_dirs = _build_include_dirs(pos_fam, fam_incs, base_inc_dirs)
+        pos_compiler = _resolve_compiler(pos_d.std, cc, cxx)
+        if pos_compiler is None:
+            return NegativeCaseResult(
+                case_rel, "error", f"No compiler found for positive control std={pos_d.std}"
+            )
+        pos_rc, pos_out = _compile_case(
+            pos_compiler,
+            pos_d.std,
+            pos_inc_dirs,
+            pos_fam,
+            pos_d.extra_flags,
+            pos_path,
+        )
+        if pos_rc != 0:
+            return NegativeCaseResult(
+                case_rel,
+                "fail",
+                f"Positive control '{pos_rel}' failed to compile:\n{pos_out}",
+            )
+    return None
+
+
 def run_negative_compile_tests(
     root: Path,
     neg_dir: Path | None = None,
@@ -245,14 +300,18 @@ def run_negative_compile_tests(
             )
         ]
 
+    explicit_incs = list(include_dirs or [])
+    fam_incs = dict(family_includes or {})
+    path_err = _validate_include_paths(explicit_incs, fam_incs)
+    if path_err is not None:
+        return EXIT_ERROR, [NegativeCaseResult("config", "error", path_err)]
+
     all_sources = sorted(
         [*target_dir.rglob("*.c"), *target_dir.rglob("*.cpp")],
         key=lambda p: p.as_posix(),
     )
     cases = [
-        p
-        for p in all_sources
-        if "positive" not in p.relative_to(target_dir).parts
+        p for p in all_sources if "positive" not in p.relative_to(target_dir).parts
     ]
     if not cases:
         return EXIT_ERROR, [
@@ -263,8 +322,7 @@ def run_negative_compile_tests(
             )
         ]
 
-    fam_incs = family_includes or {}
-    base_inc_dirs = [*(include_dirs or []), root / "include", root / "tests"]
+    base_inc_dirs = [*explicit_incs, root / "include", root / "tests"]
     mdrv_skeleton_exists = (root / "include" / "mdrv").is_dir()
     results: list[NegativeCaseResult] = []
     exit_code = EXIT_OK
@@ -318,46 +376,13 @@ def run_negative_compile_tests(
             exit_code = EXIT_ERROR
             continue
 
-        # Run paired positive control first if configured so unrelated header breakages fail loudly
-        if d.positive_control:
-            pos_path = (case_path.parent / d.positive_control).resolve()
-            if not pos_path.is_file():
-                results.append(
-                    NegativeCaseResult(
-                        rel, "error", f"Missing POSITIVE_CONTROL file: {d.positive_control}"
-                    )
-                )
-                exit_code = EXIT_ERROR
-                continue
-            pos_d = _parse_directives(pos_path)
-            pos_inc_dirs = _build_include_dirs(pos_d.family or d.family, fam_incs, base_inc_dirs)
-            pos_compiler = _resolve_compiler(pos_d.std, cc, cxx)
-            if pos_compiler is None:
-                results.append(
-                    NegativeCaseResult(
-                        rel, "error", f"No compiler found for positive control std={pos_d.std}"
-                    )
-                )
-                exit_code = EXIT_ERROR
-                continue
-            pos_rc, pos_out = _compile_case(
-                pos_compiler,
-                pos_d.std,
-                pos_inc_dirs,
-                pos_d.family or d.family,
-                pos_d.extra_flags,
-                pos_path,
-            )
-            if pos_rc != 0:
-                results.append(
-                    NegativeCaseResult(
-                        rel,
-                        "fail",
-                        f"Positive control '{d.positive_control}' failed to compile:\n{pos_out}",
-                    )
-                )
-                exit_code = EXIT_FAIL
-                continue
+        pos_err = _run_positive_controls(
+            case_path, rel, d, fam_incs, base_inc_dirs, cc, cxx
+        )
+        if pos_err is not None:
+            results.append(pos_err)
+            exit_code = EXIT_ERROR if pos_err.status == "error" else EXIT_FAIL
+            continue
 
         rc, combined = _compile_case(
             compiler,
@@ -367,7 +392,6 @@ def run_negative_compile_tests(
             d.extra_flags,
             case_path,
         )
-
         if rc == 0:
             results.append(
                 NegativeCaseResult(
@@ -379,13 +403,13 @@ def run_negative_compile_tests(
             exit_code = EXIT_FAIL
             continue
 
-        diag_msgs = extract_diagnostic_messages(combined)
-        if not diag_msgs:
+        diag_errors = extract_error_diagnostics(combined)
+        if not diag_errors:
             results.append(
                 NegativeCaseResult(
                     rel,
                     "fail",
-                    f"Compilation failed without structured compiler diagnostics:\n{combined}",
+                    f"Compilation failed with no actual error diagnostics:\n{combined}",
                 )
             )
             exit_code = EXIT_FAIL
@@ -401,12 +425,12 @@ def run_negative_compile_tests(
             exit_code = EXIT_ERROR
             continue
 
-        if forbid_pat is not None and any(forbid_pat.search(msg) for msg in diag_msgs):
+        if forbid_pat is not None and any(forbid_pat.search(msg) for msg in diag_errors):
             results.append(
                 NegativeCaseResult(
                     rel,
                     "fail",
-                    f"Diagnostic matched FORBID_DIAG /{d.forbid_diag}/: {diag_msgs}",
+                    f"Diagnostic matched FORBID_DIAG /{d.forbid_diag}/: {diag_errors}",
                 )
             )
             exit_code = EXIT_FAIL
@@ -421,28 +445,32 @@ def run_negative_compile_tests(
             if d.expect_ident
             else []
         )
-        matched_msg: str | None = None
-        for msg in diag_msgs:
-            if expect_pat.search(msg) and (
-                not ident_pats or any(ip.search(msg) for ip in ident_pats)
-            ):
-                matched_msg = msg
-                break
 
-        if matched_msg is None:
+        # EVERY extracted error diagnostic must match the expected pattern and identifier.
+        # Unrelated errors (before or after the expected error) cause immediate failure.
+        unmatched = [
+            msg
+            for msg in diag_errors
+            if not (
+                expect_pat.search(msg)
+                and (not ident_pats or any(ip.search(msg) for ip in ident_pats))
+            )
+        ]
+        if unmatched:
             results.append(
                 NegativeCaseResult(
                     rel,
                     "fail",
-                    "Diagnostics did not match required pattern"
-                    + (f" + identifier '{d.expect_ident}'" if d.expect_ident else "")
-                    + f" (got: {diag_msgs})",
+                    f"Unrelated or unexpected error diagnostics rejected: {unmatched} "
+                    f"(all errors: {diag_errors})",
                 )
             )
             exit_code = EXIT_FAIL
             continue
 
-        results.append(NegativeCaseResult(rel, "pass", f"Matched diagnostic: {matched_msg}"))
+        results.append(
+            NegativeCaseResult(rel, "pass", f"All errors matched: {diag_errors}")
+        )
 
     return exit_code, results
 

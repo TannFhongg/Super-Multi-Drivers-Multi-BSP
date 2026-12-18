@@ -1,6 +1,5 @@
 // EXPECT_FAIL: 'MDRV_UART8'\s+(?:undeclared|was\s+not\s+declared)|use\s+of\s+undeclared\s+identifier\s+'MDRV_UART8'
 // EXPECT_IDENT: MDRV_UART8
-// FORBID_DIAG: unrelated_header_failure|No\s+such\s+file
 // POSITIVE_CONTROL: positive/pos_valid_uart_f1.c
 // FAMILY: f1
 // STD: c11
