@@ -1,8 +1,9 @@
 # Errata notes — F4 (STM32F411CEU6, BlackPill)
 
 Source: **ES0287 Rev 6 (February 2025)** — "STM32F411xC/xE device errata". Applicable to
-STM32F411CEU6. Silicon revisions in Table 2: Rev A (0x1000), Rev 1, Rev 2 (0x1001? —
-see Table 2); board revision unknown (OQ-01).
+STM32F411CEU6. Silicon revision codes in ES0287 Table 2: device marking A (REV_ID
+0x1000), 1, 2; board revision unknown (OQ-01). Where the errata table columns are
+Rev A / 1 / 2 the status letters are listed per revision below.
 
 ## 1. Peripheral errata relevant to the drivers
 

@@ -97,6 +97,10 @@ name against the startup file A1 provides.
 | `MDRV_IP_SPI_V1` / `V2`, `MDRV_IP_UART_V1` / `V2`, `MDRV_IP_CAN_BXCAN` / `FDCAN` | 0/1 | same |
 | `MDRV_HAS_CAN` | 0/1 | `caps.h` derives from family; CMake may pass `-DMDRV_HAS_CAN=0` for F4 explicitly |
 | `MDRV_<P>_DEFINE_IRQ_HANDLERS` | 1 (default) or 0 | CMake option, default ON |
+
+`mdrv_cmsis.h` and `rcc_periph.h` reject a build that defines none or more than one
+`MDRV_FAMILY_*` macro (`#error`), so CMake must pass exactly one `=1` for firmware
+and for host port tests that include `rcc_periph.h`.
 | `MDRV_HOST_TEST` | 1 for host test targets | already in A3's `tests/CMakeLists.txt` |
 
 Additional requirement: **the family macro must also be defined for host test builds of

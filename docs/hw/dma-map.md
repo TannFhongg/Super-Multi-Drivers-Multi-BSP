@@ -50,9 +50,14 @@ I2C1_TX (ch6) conflicts with USART2_RX and I2C1_RX (ch7) with USART2_TX.
 ## 2. F4 — DMA1 / DMA2 streams × channel (RM0383 §9.3.3 Tables 27, 28)
 
 Each stream selects one of 8 request channels through `DMA_SxCR.CHSEL[2:0]`. A stream
-can carry only one channel at a time; two peripherals requesting the same (stream,
-channel) conflict. The same request may appear on several (stream, channel) pairs —
-choose one.
+can carry only one channel at a time, so **two active handles conflict whenever they
+use the same stream, regardless of their CHSEL value** (RM0383 §9.3.3, §9.3.5: the
+stream is the transfer engine; `CHSEL` only picks which request line it listens to).
+Two peripherals requesting the same (stream, channel) are therefore always in conflict,
+and so are two peripherals using the same stream on different channels (e.g. SPI1_TX
+stream 2 ch 2 vs SPI5_RX stream 2 ch 3). The same request may appear on several
+(stream, channel) pairs — the driver chooses one; conflict detection is on the stream
+(per controller), not on the channel.
 
 ### 2.1 DMA1 (Table 27)
 
@@ -99,7 +104,7 @@ Driver-relevant choices on DMA2:
 | USART6 | (6, ch5) or (7, ch5) | (1, ch5) or (2, ch5) |
 | SPI1 | (2, ch2), (3, ch3), (5, ch3) | (0, ch3), (2, ch3) |
 | SPI4 | (1, ch4), (4, ch5) | (0, ch4), (3, ch5), (4, ch4) |
-| SPI5 | (4, ch2) | (3, ch2), (5, ch7) |
+| SPI5 | (4, ch2) or (5, ch5) | (3, ch2), (5, ch7) |
 
 MEM2MEM on F4: **DMA2 only** (RM0383 §9.3.6: "Only the DMA2 controller is able to
 perform memory-to-memory transfers", confirmed by the footnote to Figure 26: the DMA1
@@ -114,6 +119,10 @@ FIFO modes is not allowed (RM0383 §9.3.6).
 - Requests are **not** tied to a stream, so the driver picks a free stream and programs
   the request line; conflicts are on the stream (per controller), not on the request.
 - `DMAMUX1` is clocked by `DMA1EN`/`DMA2EN` (RM0433 §8.7.41).
+- DMAMUX1 request line numbers for USART/UART (Table 124): usart1 41/42, usart2 43/44,
+  usart3 45/46, uart4 63/64, uart5 65/66, usart6 71/72, uart7 79/80, uart8 81/82 (RX/TX).
+  They are not contiguous: lines 47–70 and 73–78 are timers, DAC, SPI3, I2C3, DCML, etc.
+  See `open-questions.md` OQ-17 for the ES0392 2.20.4 bit-20 workaround scoping.
 
 Driver-relevant request lines (RM0433 Table 124):
 
@@ -138,21 +147,37 @@ Driver-relevant request lines (RM0433 Table 124):
 
 - **SPI6 and I2C4 have no DMA request line in DMAMUX1 Table 124.** They are served only
   by **DMAMUX2 + BDMA** (RM0433 Table 128: `spi6_rx_dma`=11, `spi6_tx_dma`=12,
-  `i2c4_rx_dma`=13, `i2c4_tx_dma`=14; BDMA can access only SRAM4 / D3 resources,
-  RM0433 §2.1.6). Consequence for v1.0: SPI6 and I2C4 work with POLL/IRQ only; DMA mode
-  on SPI6/I2C4 returns `MDRV_ERR_UNSUPPORTED` unless BDMA/DMAMUX2 is implemented
-  (stretch). Also recorded in `capability-matrix.md` and `open-questions.md` OQ-09.
+  `i2c4_rx_dma`=13, `i2c4_tx_dma`=14; BDMA is limited to D3 resources — SRAM4, backup
+  RAM, AHB4/APB4 peripherals, RM0433 §2.1.6). Consequence for v1.0: SPI6 and I2C4 work
+  with POLL/IRQ only; DMA mode on SPI6/I2C4 returns `MDRV_ERR_UNSUPPORTED` unless
+  BDMA/DMAMUX2 is implemented (stretch). Also recorded in `capability-matrix.md` and
+  `open-questions.md` OQ-09.
 - **FDCAN has no DMA request line** in Table 124 (FDCAN uses interrupts, not DMA).
 - DMAMUX2 (Table 128) and BDMA are stretch only.
 
 ## 4. DMA memory-region rules (H7)
 
-- DMA1/DMA2 memory bus and peripheral bus can access all internal memories **except
-  ITCM and DTCM** (RM0433 §2.1.6 "DMA1 and DMA2 controllers"); BDMA is limited to D3
-  resources: SRAM4, backup RAM, AHB4/APB4 peripherals (RM0433 §2.1.6 "BDMA controller").
+Hardware reachability (RM0433 §2.1 Table 3 "Bus-master-to-bus-slave interconnect",
+§2.1.6, §2.4):
+
+- **DMA1/DMA2** (memory bus and peripheral bus): can access all internal memories
+  **except ITCM and DTCM**. They *can* reach SRAM4 (Table 3 shows DMA1/DMA2 masters
+  reaching the SRAM4 slave), as well as AXI SRAM, SRAM1, SRAM2, SRAM3, Flash, QUADSPI,
+  FMC, AHB1/2/3/4 and APB1/2/3/4 peripherals.
+- **BDMA**: limited to D3 domain resources — SRAM4, backup RAM, AHB4 and APB4
+  peripherals (RM0433 §2.1.6); it cannot reach AXI SRAM/SRAM1–3.
+- **Software allocation policy (mdrv v1.0)**: `.dma_buffer` lives in D2 AHB SRAM
+  (SRAM1/2/3) or AXI SRAM — memory reachable by both DMA1/2 and the CPU with cache
+  coherence handled by `cache.h`/MPU (A1 linker script; OQ-07). SRAM4 is reserved for
+  the stretch BDMA/DMAMUX2 path (SPI6/I2C4); it is *reachable* by DMA1/2 but is
+  intentionally not used by the v1.0 `mdrv_dma_buf_check` policy (D3 domain may be in
+  DStop; BDMA buffers belong in SRAM4). This is a policy choice, not a hardware
+  restriction — recorded in `open-questions.md` OQ-22.
 - `mdrv_dma_buf_check(addr, len)` (P1) uses the board memory-region table (A1
-  `boards/h743vit6/board_config.h` / linker symbols) to reject DTCM/ITCM (and SRAM4 for
-  DMA1/2) with `MDRV_ERR_ARG`.
+  `boards/h743vit6/board_config.h` / linker symbols): rejects DTCM/ITCM with
+  `MDRV_ERR_ARG`; rejects memory outside the DMA-allowed region list (AXI SRAM,
+  SRAM1/2/3; SRAM4 only for BDMA handles if BDMA is enabled). 32-byte alignment is
+  required on H7 (`mdrv_dma_buf_check` / `REQ-DRV-ARCH-001` §3.5).
 - Buffers should live in `.dma_buffer` (A1 linker script, 32-byte aligned, MPU
   non-cacheable) — pending A1 confirmation of the section and region attributes
   (`REQ-DRV-ARCH-001` §3.5–§3.6, `open-questions.md` OQ-07).
@@ -164,3 +189,4 @@ Driver-relevant request lines (RM0433 Table 124):
 - OQ-08: F1 `USART3_TX`/`SPI1_RX` share ch2 and `USART3_RX`/`SPI1_TX` share ch3 — the
   driver's conflict detection must be table-driven per channel.
 - OQ-09: confirm Table 128 (DMAMUX2) contents if BDMA becomes in-scope.
+- OQ-22: SRAM4 reachability vs mdrv allocation policy (see §4).

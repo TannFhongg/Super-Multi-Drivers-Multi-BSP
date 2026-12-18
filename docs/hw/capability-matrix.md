@@ -90,9 +90,9 @@ has no such peripheral.
 | 8/16/32-bit width | Y | Y | Y | |
 | TE/HT/TC interrupts | Y | Y + FE/DME | Y + FE/DME | |
 | DMAMUX sync/request generator | N/A | N/A | stretch | v1.0 uses plain `DMAREQ_ID` |
-| BDMA + DMAMUX2 | N/A | N/A | S (stretch) | SRAM4-only; not in v1.0 |
+| BDMA + DMAMUX2 | N/A | N/A | S (stretch) | BDMA limited to D3 resources: SRAM4, backup RAM, AHB4/APB4 peripherals (RM0433 §2.1.6); not in v1.0 |
 | D-cache maintenance | no-op | no-op | clean/invalidate via `cache.h` | |
-| Buffer region check | any SRAM | any SRAM | not DTCM/ITCM, not SRAM4 for DMA1/2; 32-byte alignment | `mdrv_dma_buf_check` |
+| Buffer region check | any SRAM | any SRAM | rejects DTCM/ITCM (hardware unreachable by DMA1/2); mdrv v1.0 policy restricts DMA1/2 buffers to `.dma_buffer` region list (AXI SRAM, SRAM1/2/3) — SRAM4 is hardware-reachable by DMA1/2 (RM0433 Table 3) but reserved for BDMA (OQ-22); 32-byte alignment | `mdrv_dma_buf_check`, `dma-map.md` §4 |
 
 ## 6. CAN
 
@@ -104,11 +104,33 @@ has no such peripheral.
 | Normal mode | Y | N/A | Y | |
 | Internal loopback | Y (`BTR.LBKM`, `BTR.SILM`) | N/A | Y (`CCCR.TEST` + `TEST.LBCK`) | no transceiver needed |
 | Silent / listen-only | Y (`BTR.SILM`) | N/A | Y (`CCCR.MON`) | |
-| Acceptance filters | Y (14 banks on F103C8 — OQ-05) | N/A | Y (standard/extended filter lists in Message RAM) | |
+| Acceptance filters | Y (14 banks 0..13 on F103C8; A1 CMSIS `sFilterRegister[14]`, OQ-05 closed) | N/A | Y (standard/extended filter lists in Message RAM) | |
 | TX/RX interrupt | Y (3 Tx mailboxes, 2 Rx FIFOs × 3) | N/A | Y (Tx FIFO/buffers, Rx FIFO0/1) | |
 | Bus-off auto recovery | Y (`MCR.ABOM`) | N/A | Y (`CCCR` / `PSR.BO` re-init) | |
 | Time-triggered mode | N (ES096 2.11.1) | N/A | N | |
 | Shared resource | CAN1 shares 512 B SRAM with USB (not concurrent) | N/A | Message RAM 10 KB shared FDCAN1/2 at `0x4000AC00` | RM0008 §24.3; RM0433 §56.4.3 |
+
+## 6.1 Pin availability per board (package + AF; board routing pending, OQ-14)
+
+| Instance | BluePill LQFP48 (DS5319 Table 5) | BlackPill UFQFPN48 (DS10314 Tables 8/9) | H743VIT6 LQFP100 (DS12110 Tables 9/10) |
+|---|---|---|---|
+| I2C1 | PB6/PB7, PB8/PB9 remap | PB6/PB7, PB8/PB9 (AF4) | PB6/PB7, PB8/PB9 (AF4) |
+| I2C2 | PB10/PB11 | PB10 (SCL AF4) + PB3 or PB9 (SDA AF9) — PB11 not bonded | PB10/PB11 (AF4) |
+| I2C3 | N/A | PA8 (SCL AF4) + PB4 or PB8 (SDA AF9) — PC9 not bonded | PA8/PC9 (AF4) |
+| I2C4 | N/A | N/A | PB6/PB7 (AF6), PB8/PB9 (AF6), PD12/PD13 (AF4) |
+| SPI1 | PA5/PA6/PA7; remap PB3/PB4/PB5 | PA5/PA6/PA7 (AF5); PB3/PB4/PB5 (AF5) | PA5/PA6/PA7 (AF5); PB3/PB4/PB5 (AF5) |
+| SPI2 | PB13/PB14/PB15 | PB13/PB14/PB15 (AF5) | PB13/PB14/PB15 (AF5) |
+| SPI3 | N/A | PB3/PB4/PB5 (AF6); PC10–12 not bonded | PC10/PC11/PC12 (AF6); PB3/PB4/PB5 (AF6) |
+| SPI4 | N/A | PB13 (SCK AF6), PB12 (NSS AF6), PA11 (MISO AF6), PA1 (MOSI AF5) — PE* not bonded | PE2/PE5/PE6 (AF5) |
+| SPI5 | N/A | PB0 (SCK AF6), PA12 (MISO AF6), PA10 or PB8 (MOSI AF6), PB1 (NSS AF6) — PE* not bonded | **no bonded pin** (PF/PH/PJ/PK only) → unavailable on LQFP100 |
+| SPI6 | N/A | N/A | PA5/PA6/PA7 (AF8); PB3/PB4/PB5 (AF8); PG12–14 not bonded |
+| USART1 | PA9/PA10, PB6/PB7 remap | PA9/PA10 (AF7) | PA9/PA10 (AF7), PB6/PB7 (AF7), PB14/PB15 (AF4) |
+| USART2 | PA2/PA3 | PA2/PA3 (AF7) | PA2/PA3 (AF7), PD5/PD6 (AF7) |
+| USART3 | PB10/PB11, PC10/PC11, PD8/PD9 | N/A (not in caps) | PB10/PB11 (AF7), PC10/PC11 (AF7), PD8/PD9 (AF7) |
+| UART4/5/7/8 | N/A | N/A | PA0/PA1, PB13/PB5 (or PB6/PB5), PE8/PE7, PE1/PE0 (AF8/AF14/AF7/AF8) |
+| USART6 | N/A | PA11/PA12 (AF8, shared with USB); PC6/PC7 not bonded | PC6/PC7 (AF7); PG14/PG9 not bonded |
+| FDCAN1 | CAN1 PA11/PA12 (or PB8/PB9 remap; PD0/PD1 not on LQFP48) | N/A | PA11/PA12 (AF9), PB8/PB9 (AF9), PD0/PD1 (AF9) |
+| FDCAN2 | N/A | N/A | PB5/PB6 (AF9), PB12/PB13 (AF9) |
 
 ## 7. Cross-cutting features
 

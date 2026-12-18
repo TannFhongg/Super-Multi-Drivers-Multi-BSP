@@ -23,7 +23,9 @@ No kernel-clock mux: peripherals are clocked by the APB/AHB bus they sit on.
 
 - I2C v1: `FREQ` field requires 2..50 MHz PCLK1; Sm needs PCLK1 >= 2 MHz, Fm needs
   PCLK1 >= 4 MHz (RM0008 §26.6.8, DS5319 Table 41 note 2).
-- USART v1: BRR formula uses PCLK1/PCLK2; max baud = f_CK/16 (OVER8 not available).
+- USART v1: BRR formula uses PCLK1/PCLK2 (`baud = f_CK / BRR` for OVER16, RM0008
+  §27.3.4); `USARTDIV >= 16` limits the maximum baud to `f_CK / 16` (RM0383 §19.3.4:
+  "the maximum speed is limited to maximum fPCLK/16"); OVER8 is not available on F1.
 - CAN bxCAN: APB1 clock; timing formula in `timing-can.md`.
 - A1's proposed clock tree (00 §2, 01 §3): HSE 8 MHz → PLL ×9 = 72 MHz, APB1 = /2
   (36 MHz), APB2 = /1 (72 MHz). Drivers read the resulting frequencies via
@@ -42,7 +44,10 @@ No kernel-clock mux: peripherals use PCLK1/PCLK2.
 - RM0383 §6.2: APB1 max 50 MHz, APB2 max 100 MHz (at 100 MHz SYSCLK).
 - I2C v1 `FREQ` 2..50 MHz: PCLK1 = 50 MHz fits the 50 MHz limit exactly; at PCLK1 =
   50 MHz the 400 kHz fast mode gives CCR = round(50e6/(3*400e3)) = 42 (`timing-i2c.md`).
-- USART v1 supports `OVER8` on F4 (RM0383 §19.6.4).
+- USART v1 supports `OVER8` on F4 (RM0383 §19.3.4, §19.6.4): with OVER8=1 the maximum
+  speed is `f_CK / 8`; `USARTDIV >= 16` applies to both modes (RM0433 §48.5.7 states
+  this explicitly for the same IP; RM0383 §19.3.4 gives the fPCLK/16 and fPCLK/8
+  limits).
 - No CAN on F411 (`MDRV_HAS_CAN=0`).
 
 ## 3. H7 (H743VIT6, STM32H743VIT6) — kernel-clock muxes
@@ -72,7 +77,7 @@ is selected by the mux fields below (A1 configures them in `boards/h743vit6/boar
 | I2C1–3 | reset default `I2C123SEL=000` → rcc_pclk1 | no mux change; must satisfy I2C clock requirements (below) | `rcc_pclk1` (e.g. 120 MHz) |
 | I2C4 | reset default `I2C4SEL=00` → rcc_pclk4 | same | `rcc_pclk4` |
 | SPI1–3 | either keep reset default `pll1_q_ck` (then report its real frequency) **or** switch `SPI123SEL` to an allowed source; **`pclk2` is not an option for SPI123SEL** | reset default is pll1_q_ck, not pclk2 (corrects the proposal in `REQ-ARCH-DRV-001` §3) | actual `spi_ker_ck` |
-| SPI4–5 | reset default `SPI45SEL=000` → APB clock (pclk2) | no change | `rcc_pclk2` |
+| SPI4–5 | reset default `SPI45SEL=000` → APB clock (`rcc_pclk2`; RM0433 Table 60 lists "APB clock") | no change | `rcc_pclk2` |
 | SPI6 | reset default `SPI6SEL=000` → rcc_pclk4 | no change | `rcc_pclk4` |
 | USART1, USART6 | reset default `USART16SEL=000` → rcc_pclk2 | no change | `rcc_pclk2` |
 | USART2/3, UART4/5/7/8 | reset default `USART234578SEL=000` → rcc_pclk1 | no change | `rcc_pclk1` |
@@ -85,8 +90,10 @@ Constraints the driver checks at init (`MDRV_ERR_ARG` on failure):
   t_HIGH`; `t_PCLK < (4/3) * t_SCL`; ES0392 2.19.3: `i2c_ker_ck >= 4 MHz` (Sm), `>= 10
   MHz` (Fm), `>= 20 MHz` (Fm+). With pclk1 = 120 MHz these are met for 100 kHz /
   400 kHz / 1 MHz.
-- **USART (RM0433 §48.5.7)**: `USARTDIV >= 16`; the max baud with `PRESC = /1` and
-  OVER16 is `usart_ker_ck / 256`; PRESC values `/1../256` (RM0433 §48.8.14).
+- **USART (RM0433 §48.5.7, p. 2034)**: `USARTDIV >= 16` where `BRR = USARTDIV` for
+  OVER8=0 and `raw = 16 * USARTDIV` for OVER8=1 (so `raw >= 16`); the max baud with
+  `PRESC = /1` is `usart_ker_ck / 16` (OVER16) or `usart_ker_ck / 8` (OVER8); PRESC
+  values `/1../256` (RM0433 §48.8.14). `baud = usart_ker_ck_pres / BRR` (OVER16).
 - **SPI**: `SCK = spi_ker_ck / 2^(MBR+1) <= max_sck_hz`.
 - **FDCAN (RM0433 §56.5.7)**: `tq = (NBRP+1)/fdcan_ker_ck`, bit time in 4..81 tq; the
   clock must be known exactly so the bitrate/sample point are exact. With

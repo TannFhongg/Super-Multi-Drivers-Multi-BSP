@@ -94,3 +94,27 @@ the logic) so A3 can implement `tests/mocks/port/fake_dma_port.c` and
 - Impact: §2/§3 unblock P0/P1 host compilation of `src/port/common`; §4–§6 unblock P1
   test coverage gate.
 - Priority: High.
+
+## 8. A3 response cross-reference and follow-up (P0 review)
+
+- A3 implemented the recording hooks (`tests/mocks/regs/mdrv_host_hooks.h/.c`), linked
+  them into `mdrv_reg_shim`, and added `mdrv_add_port_test(target family ...)` in
+  `tests/CMakeLists.txt` (commit `c743f0c`). A2 verified the A3 C11/C++17 port tests
+  against `src/port/common` (4 + 1 tests pass).
+- A2 follow-up (commit `fix(port): ...`): `mdrv_host_nvic_*` and `mdrv_host_cache_*`
+  are now declared inside `extern "C"` blocks in `nvic.h` and `cache.h`, so a direct
+  C++17 `#include "nvic.h"` / `"cache.h"` links against the C-compiled
+  `mdrv_host_hooks.c` without wrapping the includes. Verified with a direct C++17
+  test (no `extern "C"` wrapper around the includes) linked against the C hooks.
+- Shadow CMSIS headers for `rcc_periph.h` (P1 register-shim work) must now provide:
+  the device header name for the selected family (`stm32f1xx.h`/`stm32f4xx.h`/
+  `stm32h7xx.h` or the device-specific file), `RCC_BASE`, a `RCC_TypeDef` struct with
+  the fields named in the generated table (`APB1ENR`, `APB2ENR`, `AHBENR` on F1;
+  `AHB1ENR`, `APB1ENR`, `APB2ENR`, `AHB1RSTR`, `APB1RSTR`, `APB2RSTR` on F4; the
+  `AHB1/AHB4/APB1L/APB1H/APB2/APB4 ENR/RSTR` set on H7), and the `RCC_*_Pos` bit
+  macros used in the table (`RCC_<reg>_<periph>EN_Pos` / `RCC_<reg>_<periph>RST_Pos`,
+  see `src/port/common/rcc_periph.h`). `offsetof` and the `_Static_assert`s in
+  `rcc_periph.h` compile against the shadow struct.
+- Reminder from the review: `mdrv_host_nvic_set_priority` receives the **unshifted**
+  logical priority 0..15 (CMSIS shifts internally on target).
+

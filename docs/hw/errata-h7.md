@@ -1,9 +1,9 @@
 # Errata notes — H7 (STM32H743VIT6, LQFP100)
 
 Source: **ES0392 Rev 16 (October 2026)** — "STM32H742xI/G, STM32H743xI/G, STM32H750xB,
-STM32H753xI device errata". Applicable to STM32H743VIT6. Silicon revisions in ES0392
-Table 3: Rev Y/W, Rev X, Rev T/V/4/5/6 (columns). Board silicon revision unknown
-(OQ-01); where applicability differs per revision it is noted.
+STM32H753xI device errata". Applicable to STM32H743VIT6. Silicon revision columns in ES0392 Table 3: Rev Y/W,
+Rev X, Rev T/V/4/5/6. Board silicon revision unknown (OQ-01); where applicability
+differs per revision it is noted.
 
 ## 1. I2C errata
 

@@ -108,10 +108,16 @@ point of view that should be settled in Doxygen before the v0.1 freeze. None blo
 5. **`mdrv_dma_buf_check` alignment rule on F1/F4.** `dma.h` says "32-byte aligned when
    the family requires it" and "On F1/F4 any SRAM range is accepted". Please state
    whether 32-byte alignment is required on H7 only (A2 proposes: H7 requires 32-byte
-   alignment and rejects DTCM/ITCM and SRAM4 for DMA1/DMA2; F1/F4 accept any SRAM range
-   with no alignment requirement). Also confirm whether the check is about the range
-   lying in DMA-able memory (`MDRV_DMA_BUFFER`/`.dma_buffer`) or a generic heap/static
-   buffer in SRAM.
+   alignment and rejects DTCM/ITCM, which DMA1/DMA2 cannot access per RM0433 Table 3
+   and §2.1.6; F1/F4 accept any SRAM range with no alignment requirement). Also
+   confirm whether the check is about the range lying in DMA-able memory
+   (`MDRV_DMA_BUFFER`/`.dma_buffer`) or a generic heap/static buffer in SRAM.
+   Note on SRAM4: RM0433 Table 3 and §2.1.6 show DMA1/DMA2 masters *can* reach SRAM4
+   (only ITCM/DTCM are excluded); BDMA is limited to D3 resources. A2's earlier draft
+   wrongly stated "not SRAM4 for DMA1/DMA2" as a hardware rule. A2 proposes the
+   following as an explicit **allocation policy** for v1.0 (not a hardware limit):
+   `mdrv_dma_buf_check` accepts the `.dma_buffer` region list (AXI SRAM, SRAM1/2/3)
+   for DMA1/2 handles and reserves SRAM4 for the stretch BDMA path (OQ-22).
 6. **H7 cache maintenance API.** `mdrv_dma_cache_clean/invalidate` are `void` and
    documented "ISR-safe"; confirm they must be no-ops when the MPU marks `.dma_buffer`
    non-cacheable, and that calling them on a non-`.dma_buffer` SRAM range is allowed
@@ -147,6 +153,12 @@ point of view that should be settled in Doxygen before the v0.1 freeze. None blo
   Fm+ (500 kHz / 1 MHz tables in §47.4.10). Accepted.
 - `MDRV_HAS_DMA_FIFO` is 1 on F4 and H7; F4 DMA streams have a 4-word FIFO (RM0383
   §9.3.12). Accepted.
+- F4 DMA conflict detection is per stream (per controller), regardless of CHSEL: two
+  active handles using the same stream conflict even on different channels (RM0383
+  §9.3.3/§9.3.5). `mdrv_dma_init` should return `MDRV_ERR_BUSY` on stream reuse.
+- H7: SPI6 and I2C4 have no DMAMUX1 request line (RM0433 Table 124); their DMA
+  requests are on DMAMUX2/BDMA only (Table 128). DMA mode on SPI6/I2C4 is
+  `MDRV_ERR_UNSUPPORTED` in v1.0 unless BDMA is implemented (stretch).
 
 ## 5. Impact
 

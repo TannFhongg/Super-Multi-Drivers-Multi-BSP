@@ -18,52 +18,82 @@ this file is the request to A1 for `boards/blackpill/` pin tables.
   needs only the GPIO clock. Enable with `rcc_periph_enable(RCC_PERIPH_GPIOx)`.
 - No AFIO remap block on F4: pins are fixed per AF number (Table 9).
 
-## 2. Recommended pins per peripheral (DS10314 Table 9, AF numbers)
+## 2. Available package pins, board routing and default conflicts (DS10314 Table 8, UFQFPN48)
 
-| Peripheral | Signal | Pin | AF | Notes |
+**UFQFPN48 bonded GPIO** (DS10314 Rev 8 Table 8, UFQFPN48 pin-number column):
+- Port A: PA0–PA15 (all; PA0 is pin 10, PA13/PA14 SWD, PA15 pin 38)
+- Port B: PB0–PB10 (PB0 pin 18, PB3 pin 39, PB4 pin 40, PB5 pin 41, PB6 pin 42,
+  PB7 pin 43, PB8 pin 45, PB9 pin 46, PB10 pin 21), PB12–PB15 (pins 25–28)
+- Port C: PC13–PC15 (pins 2–4 only)
+- **Not bonded on UFQFPN48**: PB11, PC0–PC12, PD0–PD15, PE0–PE15, PF*, PG*, PH*.
+
+Peripheral pin availability = (package pin bonded) AND (alternate function exists in
+Table 9) AND (the WeAct board routes the pin to a header). This file lists the first
+two; board routing must be confirmed against the WeAct schematic (OQ-14). A
+peripheral is *unavailable* only when no usable pin combination exists — a missing
+default pin does not make the peripheral unavailable if an alternate mapping exists.
+
+### 2.1 Alternate-function table for peripheral pins (DS10314 Table 9, AF numbers)
+
+| Peripheral | Signal | Pin | AF | Package / notes |
 |---|---|---|---|---|
-| USART1 | TX / RX | PA9 / PA10 | AF7 | default; PA9 also OTG_FS_VBUS, PA10 OTG_FS_ID (USB pins are PA11/PA12 — no conflict) |
-| USART1 (alt) | TX / RX | PB6 / PB7 | AF7 | alternative mapping; conflicts with I2C1 (AF4) on the same pins |
-| USART1 (alt) | TX / RX | PA15 / PB3 | AF7 | PA15/PB3 are JTAG pins after reset; requires SWJ JTAG release |
-| USART2 | TX / RX | PA2 / PA3 | AF7 | default; also PD5/PD6 AF7 (PD not bonded on UFQFPN48) |
-| USART6 | TX / RX | PA11 / PA12 | AF8 | **PA11/PA12 are USB D−/D+ on the BlackPill** — do not use USART6 on PA11/PA12 while USB is connected; alternative PC6/PC7 (not bonded on UFQFPN48) |
-| USART6 (alt) | TX / RX | PC6 / PC7 | AF8 | PC6/PC7 are LQFP64+ only, not on UFQFPN48 |
-| SPI1 | SCK / MISO / MOSI | PA5 / PA6 / PA7 | AF5 | default; PA4 (SPI1_NSS, AF5) usable as GPIO CS |
-| SPI1 (alt) | SCK / MISO / MOSI | PB3 / PB4 / PB5 | AF5 | JTAG pins; SWJ release needed |
-| SPI2 | SCK / MISO / MOSI | PB13 / PB14 / PB15 | AF5 | PB13/PB14/PB15 are bonded on UFQFPN48; NSS PB12 (AF5) |
-| SPI3 | SCK / MISO / MOSI | PB3 / PB4 / PB5 | AF6 | JTAG pins; SWJ release needed |
-| SPI3 (alt) | SCK / MISO / MOSI | PC10 / PC11 / PC12 | AF6 | PC10–PC12 not bonded on UFQFPN48 (LQFP64+ only) |
-| SPI4 | — | — | — | **SPI4 pins are PE2/PE5/PE6/PE13/PE14 (AF5) or PE*/PB*/PC* alternates; none of PE2/PE5/PE6/PE13/PE14 are bonded on UFQFPN48** (DS10314 Table 8 marks all PE* as "-" for UFQFPN48). SPI4 is not usable on the BlackPill UFQFPN48 unless an alternate pin exists — to verify in P2. |
-| SPI5 | — | — | — | SPI5 pins on UFQFPN48: PB8/PA10 (SPI5_MOSI AF6), PA12 (SPI5_MISO AF6), PB0 (SPI5_SCK? — Table 9 shows PB0 AF5 SPI5_SCK? verify), PB9/PE*/... — **not fully verified; SPI5 support on BlackPill is `UNTESTED`** (OQ-14). |
-| I2C1 | SCL / SDA | PB6 / PB7 | AF4 | default; PB6/PB7 are bonded on UFQFPN48 (pins 42/43); conflict with USART1 alt (PB6/PB7) |
-| I2C1 (alt) | SCL / SDA | PB8 / PB9 | AF4 | alternative; both bonded on UFQFPN48 (pins 45/46) |
-| I2C2 | SCL / SDA | PB10 / PB11 | AF4 | **PB11 is not bonded on UFQFPN48** (DS10314 Table 8: PB11 is "-" for UFQFPN48, LQFP64+ only) → I2C2 is **not usable on the BlackPill UFQFPN48** with the default mapping. Alternate I2C2 pins: PB3 (SDA, AF9) and ... (SCL: PB10 is the only bonded SCL candidate; PH4 is not bonded) — so **I2C2 is N/A on BlackPill UFQFPN48** unless a non-standard mapping exists. Return `MDRV_ERR_UNSUPPORTED` for I2C2 on F4 boards without PB11 (OQ-14). |
-| I2C3 | SCL / SDA | PA8 / PC9 | AF4 | **PC9 is not bonded on UFQFPN48** (Table 8: PC9 "-") → I2C3 default mapping not usable on BlackPill UFQFPN48. Alternate SDA: PB4 (AF9), PB8 (AF9); SCL alternate: PA8 (AF4) only → I2C3 with PA8/PB4 (AF4/AF9) is possible if PB4 (NJTRST) is released. **Verify in P2** (OQ-14). |
+| USART1 | TX / RX | PA9 / PA10 | AF7 | default; PA9 also OTG_FS_VBUS, PA10 OTG_FS_ID (no conflict with PA11/PA12) |
+| USART1 (alt) | TX / RX | PB6 / PB7 | AF7 | bonded; conflicts with I2C1 AF4 on the same pins |
+| USART1 (alt) | TX / RX | PA15 / PB3 | AF7 | bonded; JTAG pins after reset |
+| USART2 | TX / RX | PA2 / PA3 | AF7 | default; PD5/PD6 AF7 not bonded |
+| USART6 | TX / RX | PA11 / PA12 | AF8 | bonded; **same pins as USB OTG FS D−/D+** |
+| USART6 (alt) | TX / RX | PC6 / PC7 | AF8 | **not bonded on UFQFPN48** (PC6/PC7 are LQFP64+ only) |
+| SPI1 | SCK / MISO / MOSI | PA5 / PA6 / PA7 | AF5 | default; NSS PA4 (AF5) usable as GPIO CS |
+| SPI1 (alt) | SCK / MISO / MOSI | PB3 / PB4 / PB5 | AF5 | bonded; JTAG pins |
+| SPI2 | SCK / MISO / MOSI | PB13 / PB14 / PB15 | AF5 | bonded; NSS PB12 (AF5) |
+| SPI3 | SCK / MISO / MOSI | PB3 / PB4 / PB5 | AF6 | bonded; JTAG pins |
+| SPI3 (alt) | SCK / MISO / MOSI | PC10 / PC11 / PC12 | AF6 | **not bonded on UFQFPN48** |
+| SPI4 | SCK / MISO / MOSI | PE2 / PE5 / PE6 | AF5 | PE* not bonded; alternates PB12 (NSS, AF6), PB13 (SCK, AF6), PA11 (MISO, AF6), PA1 (MOSI, AF5) are bonded → **SPI4 is available on UFQFPN48 via PB13/PB12/PA11/PA1 AF6/AF5** (no single AF for all four; see note) |
+| SPI5 | SCK / MISO / MOSI | PB0 / PA12 / PA10 (or PB8) | AF6 | **bonded pins exist**: PB0 = SPI5_SCK AF6, PA12 = SPI5_MISO AF6, PA10 or PB8 = SPI5_MOSI AF6, PB1 = SPI5_NSS AF6 (Table 9). SPI5 is available on UFQFPN48 with these AF6 pins (default PE* pins are not bonded) |
+| I2C1 | SCL / SDA | PB6 / PB7 | AF4 | default; bonded |
+| I2C1 (alt) | SCL / SDA | PB8 / PB9 | AF4 | bonded |
+| I2C2 | SCL / SDA | PB10 / PB11 | AF4 | default; **PB11 not bonded on UFQFPN48** |
+| I2C2 (alt) | SCL / SDA | PB10 (SCL, AF4) / PB3 (SDA, AF9) or PB9 (SDA, AF9) | AF4 / AF9 | **bonded combination exists**: PB10 = I2C2_SCL AF4; SDA can be PB3 (AF9) or PB9 (AF9). I2C2 is **available** on UFQFPN48 using PB10 + PB3 (or PB9); PB3/PB9 are not the default SDA pin |
+| I2C3 | SCL / SDA | PA8 / PC9 | AF4 | default; **PC9 not bonded on UFQFPN48** |
+| I2C3 (alt) | SCL / SDA | PA8 (SCL, AF4) / PB4 (SDA, AF9) or PB8 (SDA, AF9) | AF4 / AF9 | **bonded combination exists**: PA8 = I2C3_SCL AF4; SDA can be PB4 (AF9) or PB8 (AF9). I2C3 is **available** on UFQFPN48 using PA8 + PB4 (or PB8) |
 | DMA | — | — | — | no pins |
 
-> **BlackPill UFQFPN48 bonding (DS10314 Table 8, verified by table extraction)**:
-> bonded GPIO: PA0–PA15 (all), PB0–PB10, PB12–PB15, PC13–PC15; **not bonded**: PB11,
-> PC0–PC12, all PD*, all PE*. PC13 is pin 2 on UFQFPN48 (on-board LED, active low).
->
-> Consequences for drivers/BSP on the WeAct BlackPill (F411CEU6, UFQFPN48):
-> - I2C1 PB6/PB7 is the only fully-bonded I2C bus (PB8/PB9 alternative also bonded).
-> - I2C2 (PB10/PB11) and I2C3 (PA8/PC9) are not fully bonded; check the WeAct board
->   schematic before enabling them in `board_pinmux`.
-> - SPI4/SPI5 are not bonded; SPI1 (PA5/6/7), SPI2 (PB13/14/15), SPI3 (PB3/4/5) are.
+Notes:
+- F411 I2C pins use AF4 for SCL/SDA in the default mapping; the alternate SDA pins
+  (PB3/PB9 for I2C2, PB4/PB8 for I2C3) are **AF9**, and the SCL pin stays PA8/PB10
+  AF4. Mixing AF numbers across SCL and SDA of the same I2C instance is legal (each
+  pin has its own AF field).
+- SPI4 on UFQFPN48: no PE pins are bonded; the bonded AF6/AF5 pins listed above
+  (PB13 SCK AF6, PB12 NSS AF6, PA11 MISO AF6, PA1 MOSI AF5) form a valid SPI4 set, but
+  PA11 is also USB_FS_DM and PB12/PB13 are also USART3/SPI2 pins. SPI4 is available
+  with a non-default pin set; `board_pinmux` decides whether to use it.
+- SPI5 on UFQFPN48: PB0 (SCK AF6), PA12 (MISO AF6), PA10 or PB8 (MOSI AF6), PB1
+  (NSS AF6) are bonded. Note PA12/PA10 are USB/console pins on the WeAct board — check
+  the board schematic before routing SPI5 there (OQ-14).
+- **Conclusion**: on the BlackPill UFQFPN48, I2C1, I2C2, I2C3, SPI1, SPI2, SPI3, SPI4
+  and SPI5 all have at least one bonded pin combination; none is "unavailable" merely
+  because its default pin is missing. Only USART6 alternate PC6/PC7 (not bonded) has no
+  UFQFPN48 option — USART6 works on PA11/PA12 but shares those with USB.
 
 ## 3. Conflicts and constraints
 
 1. **USART6 (PA11/PA12) vs USB OTG FS (PA11/PA12)**: same pins; the BlackPill's USB
    connector is on PA11/PA12. `uart_echo` must use USART1 (PA9/PA10) or USART2
    (PA2/PA3), not USART6.
-2. **JTAG pins PA15/PB3/PB4**: after reset they are JTDI/JTDO/NJTRST (AF0); using them
-   for SPI1/SPI3/USART1-alt requires setting `GPIOx_MODER`/AF (the F4 SWJ debug port is
-   controlled by `DBGMCU_CR`/`AFIO`-equivalent in `SYSCFG`? — on F4, JTAG pins are
-   released by configuring them as GPIO/AF in `GPIOx_MODER`; SWD PA13/PA14 stay).
-3. **I2C1 PB6/PB7 vs USART1 alt**: mutually exclusive.
-4. **LED**: PC13 is the WeAct BlackPill on-board LED (active low); owned by A1's
-   `board.c`. PC13 is bonded on UFQFPN48 (pin 2 per Table 8).
-5. **No CAN**: F411 has no CAN peripheral; no pin conflict analysis needed.
+2. **JTAG pins PA15/PB3/PB4**: after reset they are JTDI/JTDO/JTRST (AF0, RM0383 §8
+   "After reset all I/Os are connected to AF0 ... JTAG/SWD pins assigned as dedicated
+   pins"). Using them for SPI1/SPI3/SPI6 or USART1-alt requires programming the pin's
+   MODER/AF field to the alternate function (the pins are released from the debug
+   function by reconfiguring GPIO; SWD PA13/PA14 remain available). PB4 is also the
+   I2C3_SDA AF9 and PB3 is I2C2_SDA AF9.
+3. **I2C1 PB6/PB7 vs USART1 alt PB6/PB7**: mutually exclusive.
+4. **I2C2 PB10+PB3 (or PB9) / I2C3 PA8+PB4 (or PB8)**: when the alternate SDA is used,
+   the pin is shared with JTAG (PB3/PB4) or I2C1 SDA (PB9/PB8) — choose one.
+5. **SPI4/SPI5 non-default pins**: PA11/PA12/PA10/PB8/PB9/PB12/PB13 are shared with
+   USB/USART1/SPI2/I2C1 — board routing decides.
+6. **LED**: PC13 is the WeAct BlackPill on-board LED (active low), UFQFPN48 pin 2;
+   owned by A1's `board.c`.
+7. **No CAN**: F411 has no CAN peripheral; no pin conflict analysis needed.
 
 ## 4. Default instance choice for examples (proposal to A1)
 
