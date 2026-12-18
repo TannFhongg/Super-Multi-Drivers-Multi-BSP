@@ -3,7 +3,7 @@
 Owned by Agent 3 (Quality). Implements 03_AGENT_QUALITY.md §6.2:
 - Cross-platform Windows/Linux/macOS using Python stdlib only
 - Zero shell=True, explicit exit codes (0 pass, 1 gate fail, 2 config/tool error)
-- Supports --list, --fast, --preset ci|host-test|p0-tooling, and --json
+- Supports --list, --fast, --preset p0-tooling|host-test|ci, and --json
 """
 
 from __future__ import annotations
@@ -40,9 +40,25 @@ class StepResult:
     status: str  # "pass" | "fail" | "error" | "skipped_no_skeleton"
 
 
+def _skeleton_present(root: Path) -> bool:
+    return (
+        (root / "CMakeLists.txt").is_file()
+        and (root / "CMakePresets.json").is_file()
+        and (root / "include" / "mdrv").is_dir()
+    )
+
+
 def build_steps(root: Path, preset: str) -> list[GateStep]:
     """Construct ordered gate step list for the chosen preset."""
     py = sys.executable
+    has_skeleton = _skeleton_present(root)
+
+    neg_cmd: list[str] = [py, str(root / "tools" / "check_negative_compile.py")]
+    if preset == "p0-tooling" and not has_skeleton:
+        neg_cmd.append("--pre-skeleton")
+
+    hdr_cmd: list[str] = [py, str(root / "tools" / "check_headers.py"), "--include-dir", "include"]
+
     steps: list[GateStep] = [
         GateStep(
             "tool-versions",
@@ -118,24 +134,15 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
         GateStep(
             "negative-compile",
             "G3",
-            (
-                py,
-                str(root / "tools" / "check_negative_compile.py"),
-                "--allow-missing-headers" if preset != "ci" else "--root",
-                *([] if preset != "ci" else [str(root)]),
-            ),
+            tuple(neg_cmd),
             fast=True,
         ),
         GateStep(
             "headers",
             "G3",
-            (
-                py,
-                str(root / "tools" / "check_headers.py"),
-                *(["--allow-empty"] if preset != "ci" else []),
-            ),
+            tuple(hdr_cmd),
             fast=False,
-            requires_skeleton=True,
+            requires_skeleton=(preset == "p0-tooling"),
         ),
     ]
 
@@ -146,22 +153,19 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
                     "cmake-host-configure",
                     "G1",
                     ("cmake", "--preset", "host-test"),
-                    fast=False,
-                    requires_skeleton=True,
+                    fast=(preset == "host-test"),
                 ),
                 GateStep(
                     "cmake-host-build",
                     "G1",
                     ("cmake", "--build", "--preset", "host-test"),
-                    fast=False,
-                    requires_skeleton=True,
+                    fast=(preset == "host-test"),
                 ),
                 GateStep(
                     "ctest-host",
                     "G4",
                     ("ctest", "--preset", "host-test", "--output-on-failure"),
-                    fast=False,
-                    requires_skeleton=True,
+                    fast=(preset == "host-test"),
                 ),
             ]
         )
@@ -176,7 +180,6 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
                         "G1",
                         ("cmake", "--preset", p_name),
                         fast=False,
-                        requires_skeleton=True,
                     )
                 )
                 steps.append(
@@ -185,15 +188,10 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
                         "G1",
                         ("cmake", "--build", "--preset", p_name),
                         fast=False,
-                        requires_skeleton=True,
                     )
                 )
 
     return steps
-
-
-def _skeleton_present(root: Path) -> bool:
-    return (root / "CMakeLists.txt").is_file() and (root / "include" / "mdrv").is_dir()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -208,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         default="p0-tooling",
         help="Gate scope preset",
     )
-    parser.add_argument("--fast", action="store_true", help="Run fast developer inner-loop checks")
+    parser.add_argument("--fast", action="store_true", help="Run fast inner-loop checks for preset")
     parser.add_argument("--list", action="store_true", help="List selected steps and exit")
     parser.add_argument("--json", action="store_true", help="Emit JSON summary report")
     args = parser.parse_args(argv)
@@ -228,11 +226,34 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
 
     has_skeleton = _skeleton_present(root)
+    if args.preset in ("host-test", "ci") and not has_skeleton:
+        msg = (
+            f"error: preset '{args.preset}' requires root CMakeLists.txt, "
+            "CMakePresets.json, and include/mdrv/ (not present yet; "
+            "use --preset p0-tooling for pre-skeleton tooling checks)"
+        )
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "preset": args.preset,
+                        "fast": args.fast,
+                        "exit_code": EXIT_ERROR,
+                        "error": msg,
+                        "steps": [],
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(msg, file=sys.stderr)
+        return EXIT_ERROR
+
     results: list[StepResult] = []
     overall_rc = EXIT_OK
 
     for step in steps:
-        if step.requires_skeleton and not has_skeleton and args.preset != "ci":
+        if step.requires_skeleton and not has_skeleton:
             results.append(StepResult(step.name, step.gate, 0, 0.0, "skipped_no_skeleton"))
             if not args.json:
                 print(f"[SKIP] {step.gate} {step.name}: awaiting A1 CMake/include skeleton")
