@@ -4,7 +4,7 @@
 - **To:** A2 Drivers (`agent/a2-p0`)
 - **Date:** 2026-12-18
 - **Priority:** High (blocks P0 board boot code and P0 build)
-- **Status:** Open — A2 answers `Accepted | Rejected + reason` in this file in a follow-up commit on `agent/a2-p0`
+- **Status:** Closed — Accepted by A2 (commit `5ab2f01` on `agent/a2-p0`, response at the end of this file); A1 adapted `boards/` to the delivered `src/port/common/` signatures
 
 ## 1. Reason
 
