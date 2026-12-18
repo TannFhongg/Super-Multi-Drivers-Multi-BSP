@@ -206,6 +206,29 @@ void mdrv_test_cb_record(mdrv_test_cb_rec_t *rec, int32_t event, int32_t status,
     rec->last_in_isr = mdrv_test_in_isr();
 }
 
+uint32_t mdrv_crit_lock(void) {
+    uint32_t prev_depth = g_test_state.crit_depth;
+    mdrv_test_crit_enter();
+    return 0xA5A50000U | (prev_depth & 0x0000FFFFU);
+}
+
+void mdrv_crit_unlock(uint32_t key) {
+    uint32_t current_depth = g_test_state.crit_depth;
+    if (current_depth == 0U) {
+        g_test_state.crit_underflows++;
+        return;
+    }
+    uint32_t expected_key = 0xA5A50000U | ((current_depth - 1U) & 0x0000FFFFU);
+    if (key != expected_key) {
+        g_test_state.crit_underflows++;
+    }
+    mdrv_test_crit_exit();
+}
+
+uint32_t mdrv_tick_now_ms(void) {
+    return mdrv_test_tick_poll_ms();
+}
+
 int mdrv_test_run_all(const mdrv_test_case_t *cases, size_t count, const char *suite_name) {
     size_t passed = 0U;
     size_t failed = 0U;

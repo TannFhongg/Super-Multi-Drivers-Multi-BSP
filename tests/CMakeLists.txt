@@ -46,6 +46,20 @@ endif()
 set(MDRV_PORT_COMMON_DIR "${_mdrv_default_port_common_dir}" CACHE PATH
     "Optional path to A2 src/port/common headers for host register/port tests")
 
+set(_mdrv_default_core_src_dir "")
+if(EXISTS "${MDRV_REPO_ROOT}/src/core/ringbuf.h")
+    set(_mdrv_default_core_src_dir "${MDRV_REPO_ROOT}/src/core")
+endif()
+set(MDRV_CORE_SRC_DIR "${_mdrv_default_core_src_dir}" CACHE PATH
+    "Optional path to A1 src/core directory for standalone core unit tests")
+
+set(_mdrv_default_public_include_dir "")
+if(EXISTS "${MDRV_REPO_ROOT}/include/mdrv/status.h")
+    set(_mdrv_default_public_include_dir "${MDRV_REPO_ROOT}/include")
+endif()
+set(MDRV_PUBLIC_INCLUDE_DIR "${_mdrv_default_public_include_dir}" CACHE PATH
+    "Optional path to public include directory for standalone core tests")
+
 add_library(mdrv_test_support STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/support/mdrv_test.c"
 )
@@ -286,6 +300,45 @@ if(_mdrv_require_all_families)
 endif()
 
 # Integrated P1+ hook: core tests (A3) and driver unit tests (A2)
+if(MDRV_CORE_SRC_DIR AND NOT EXISTS "${MDRV_CORE_SRC_DIR}/ringbuf.h")
+    message(FATAL_ERROR "MDRV_CORE_SRC_DIR does not contain ringbuf.h: ${MDRV_CORE_SRC_DIR}")
+endif()
+if(MDRV_PUBLIC_INCLUDE_DIR AND NOT EXISTS "${MDRV_PUBLIC_INCLUDE_DIR}/mdrv/status.h")
+    message(FATAL_ERROR
+        "MDRV_PUBLIC_INCLUDE_DIR does not contain mdrv/status.h: ${MDRV_PUBLIC_INCLUDE_DIR}")
+endif()
+
+if(NOT TARGET mdrv::core AND MDRV_CORE_SRC_DIR)
+    if(NOT MDRV_PUBLIC_INCLUDE_DIR)
+        message(FATAL_ERROR
+            "MDRV_CORE_SRC_DIR requires MDRV_PUBLIC_INCLUDE_DIR when mdrv::core is not defined.")
+    endif()
+    get_filename_component(_mdrv_core_src_parent "${MDRV_CORE_SRC_DIR}" DIRECTORY)
+    add_library(mdrv_core_standalone STATIC
+        "${MDRV_CORE_SRC_DIR}/ringbuf.c"
+        "${MDRV_CORE_SRC_DIR}/timeout.c"
+        "${MDRV_CORE_SRC_DIR}/crit.c"
+        "${MDRV_CORE_SRC_DIR}/status_str.c"
+    )
+    target_include_directories(mdrv_core_standalone PUBLIC
+        "${_mdrv_core_src_parent}"
+        "${MDRV_PUBLIC_INCLUDE_DIR}"
+    )
+    target_link_libraries(mdrv_core_standalone PUBLIC mdrv_warnings)
+    if(TARGET mdrv_sanitizers)
+        target_link_libraries(mdrv_core_standalone PRIVATE mdrv_sanitizers)
+    endif()
+    if(TARGET mdrv_coverage)
+        target_link_libraries(mdrv_core_standalone PRIVATE mdrv_coverage)
+    endif()
+    set_target_properties(mdrv_core_standalone PROPERTIES
+        C_STANDARD 11
+        C_STANDARD_REQUIRED ON
+        C_EXTENSIONS OFF
+    )
+    add_library(mdrv::core ALIAS mdrv_core_standalone)
+endif()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/core/CMakeLists.txt" AND TARGET mdrv::core)
     add_subdirectory(unit/core)
 endif()

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 from _mdrv_common import parse_env_file
 from check_symbols import audit_nm_output, check_symbols
 from check_tool_versions import check_versions
@@ -33,7 +34,7 @@ def test_arm_nm_integration_when_available(tmp_path: Path) -> None:
     arm_gcc = shutil.which("arm-none-eabi-gcc")
     arm_nm = shutil.which("arm-none-eabi-nm")
     if not arm_gcc or not arm_nm:
-        return
+        pytest.skip("Missing required ARM tools: arm-none-eabi-gcc / arm-none-eabi-nm")
 
     clean_c = tmp_path / "clean.c"
     clean_o = tmp_path / "clean.o"

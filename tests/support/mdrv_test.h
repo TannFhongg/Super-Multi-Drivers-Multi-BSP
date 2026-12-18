@@ -65,6 +65,11 @@ bool mdrv_test_in_isr(void);
 void mdrv_test_cb_reset(mdrv_test_cb_rec_t *rec);
 void mdrv_test_cb_record(mdrv_test_cb_rec_t *rec, int32_t event, int32_t status, const void *ctx);
 
+/* Strong host overrides for A1 portable core platform hooks (ADR-0006) */
+uint32_t mdrv_crit_lock(void);
+void mdrv_crit_unlock(uint32_t key);
+uint32_t mdrv_tick_now_ms(void);
+
 #define MDRV_TEST_ASSERT_TRUE(cond)                                                          \
     do {                                                                                     \
         if (!(cond)) {                                                                       \

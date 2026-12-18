@@ -7,6 +7,8 @@ static void test_hooks_reset_starts_clean(void) {
     mdrv_host_hook_stats_t stats;
     mdrv_host_hook_entry_t entry;
 
+    mdrv_host_hooks_reset();
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_host_hooks_total_count());
     mdrv_host_nvic_enable_irq(7U);
     mdrv_host_cache_clean(probe_buf, sizeof(probe_buf));
     MDRV_TEST_ASSERT_EQ_U32(2U, mdrv_host_hooks_total_count());

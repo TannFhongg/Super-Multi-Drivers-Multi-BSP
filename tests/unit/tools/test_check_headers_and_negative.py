@@ -464,7 +464,7 @@ def test_check_headers_checks_generated_caps_double_include_standalone(
     assert any("caps.h" in r.target and not r.passed for r in results)
 
 
-def _resolve_cmake_tools() -> tuple[str, str, str, str, str] | None:
+def _resolve_cmake_tools() -> tuple[str, str, str, str, str]:
     cmake_bin = shutil.which("cmake")
     ctest_bin = shutil.which("ctest")
     ninja_bin = shutil.which("ninja")
@@ -472,22 +472,29 @@ def _resolve_cmake_tools() -> tuple[str, str, str, str, str] | None:
     msys_gxx = Path("C:/msys64/ucrt64/bin/g++.exe")
     cc_bin = str(msys_gcc) if msys_gcc.is_file() else shutil.which("gcc")
     cxx_bin = str(msys_gxx) if msys_gxx.is_file() else shutil.which("g++")
-    if (
-        cmake_bin is None
-        or ctest_bin is None
-        or ninja_bin is None
-        or cc_bin is None
-        or cxx_bin is None
-    ):
-        return None
+    missing = [
+        name
+        for name, path in (
+            ("cmake", cmake_bin),
+            ("ctest", ctest_bin),
+            ("ninja", ninja_bin),
+            ("gcc", cc_bin),
+            ("g++", cxx_bin),
+        )
+        if path is None
+    ]
+    if missing:
+        pytest.skip(f"Missing required build tools for CMake probe: {', '.join(missing)}")
+    assert cmake_bin is not None
+    assert ctest_bin is not None
+    assert ninja_bin is not None
+    assert cc_bin is not None
+    assert cxx_bin is not None
     return (cmake_bin, ctest_bin, ninja_bin, cc_bin, cxx_bin)
 
 
 def test_ctest_per_family_headers_and_missing_or_shadowed_caps_cmake(tmp_path: Path) -> None:
-    tools = _resolve_cmake_tools()
-    if tools is None:
-        return
-    cmake_bin, ctest_bin, _ninja_bin, cc_bin, cxx_bin = tools
+    cmake_bin, ctest_bin, _ninja_bin, cc_bin, cxx_bin = _resolve_cmake_tools()
 
     real_root = Path(__file__).resolve().parents[3]
     repo = tmp_path / "synth"
@@ -626,10 +633,7 @@ def test_ctest_per_family_headers_and_missing_or_shadowed_caps_cmake(tmp_path: P
 
 
 def test_mdrv_add_port_test_family_macros_and_errors(tmp_path: Path) -> None:
-    tools = _resolve_cmake_tools()
-    if tools is None:
-        return
-    cmake_bin, ctest_bin, _ninja_bin, cc_bin, _cxx_bin = tools
+    cmake_bin, ctest_bin, _ninja_bin, cc_bin, _cxx_bin = _resolve_cmake_tools()
 
     real_root = Path(__file__).resolve().parents[3]
     probe_dir = tmp_path / "port_probes"
@@ -766,3 +770,9 @@ def test_mdrv_add_port_test_family_macros_and_errors(tmp_path: Path) -> None:
     )
     assert bad_port_res.returncode != 0
     assert "MDRV_PORT_COMMON_DIR" in bad_port_res.stderr
+
+
+def test_cmake_probe_skips_when_prerequisite_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+    with pytest.raises(pytest.skip.Exception, match="Missing required build tools"):
+        _resolve_cmake_tools()
