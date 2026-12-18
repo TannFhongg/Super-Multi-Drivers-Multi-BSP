@@ -5,10 +5,19 @@ and registered as the `static_negative_compile` CTest target.
 
 ## File Metadata Format
 
-Every `.c` or `.cpp` file must start with:
+Every `.c` or `.cpp` negative test file under `tests/static/negative/` must start with:
 
-- `// EXPECT_FAIL: <regex>` (required): case-insensitive regex matching compiler diagnostic.
+- `// EXPECT_FAIL: <regex>` (required): regex matched ONLY against extracted compiler
+  diagnostic message bodies (never file paths, echoed source lines, or `note:` lines).
+  Generic alternatives such as bare `error` or `.*` are rejected with exit code 2.
+- `// EXPECT_IDENT: <identifier>` (optional/recommended): exact identifier token required
+  inside the matching compiler diagnostic message.
+- `// FORBID_DIAG: <regex>` (optional): fails if any diagnostic matches an unwanted error.
+- `// POSITIVE_CONTROL: <relative path>` (recommended): paired valid control compiled with
+  the same compiler and include directories to catch unrelated header breakages.
+- `// FAMILY: f1|f4|h7` (optional): selects `MDRV_FAMILY_*` and per-family generated `caps.h`
+  include path when `--family-include` is configured.
 - `// STD: c11|c++17` (optional): overrides standard inferred from file extension.
-- `// FLAGS: <flags>` (optional): extra `-D` or warning flags for the case.
-- `// REQUIRE_HEADER: <mdrv/header.h>` (optional): skips only if `--allow-missing-headers`
-  is explicitly passed during P0 pre-skeleton validation.
+- `// FLAGS: <flags>` (optional): extra flags for the case (no forced feature overrides).
+- `// REQUIRE_HEADER: <mdrv/header.h>` (optional): skips ONLY when `--pre-skeleton` is
+  explicitly passed and `<repo>/include/mdrv` does not yet exist.

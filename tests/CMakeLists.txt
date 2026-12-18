@@ -28,6 +28,15 @@ if(CMAKE_CROSSCOMPILING)
     message(FATAL_ERROR "tests/CMakeLists.txt is host-only and must not be cross-compiled")
 endif()
 
+set(MDRV_GENERATED_INCLUDE_DIR "" CACHE PATH
+    "Optional generated include directory for host tests")
+set(MDRV_CAPS_F1_INCLUDE_DIR "" CACHE PATH
+    "Per-family generated include dir providing F1 mdrv/caps.h")
+set(MDRV_CAPS_F4_INCLUDE_DIR "" CACHE PATH
+    "Per-family generated include dir providing F4 (BlackPill) mdrv/caps.h")
+set(MDRV_CAPS_H7_INCLUDE_DIR "" CACHE PATH
+    "Per-family generated include dir providing H7 mdrv/caps.h")
+
 add_library(mdrv_test_support STATIC
     "${CMAKE_CURRENT_SOURCE_DIR}/support/mdrv_test.c"
 )
@@ -89,13 +98,36 @@ if(CMAKE_CXX_COMPILER_LOADED)
     )
 endif()
 
-# Register static negative-compile check suite in CTest when Python is available
+# Register static negative-compile check suite wired to CMake's compilers and per-family caps
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)
-    set(_neg_args "${MDRV_REPO_ROOT}/tools/check_negative_compile.py" "--root" "${MDRV_REPO_ROOT}")
-    if(NOT EXISTS "${MDRV_REPO_ROOT}/include/mdrv")
-        list(APPEND _neg_args "--allow-missing-headers")
+    set(_neg_args
+        "${MDRV_REPO_ROOT}/tools/check_negative_compile.py"
+        "--root" "${MDRV_REPO_ROOT}"
+        "--cc" "${CMAKE_C_COMPILER}"
+    )
+    if(CMAKE_CXX_COMPILER_LOADED AND CMAKE_CXX_COMPILER)
+        list(APPEND _neg_args "--cxx" "${CMAKE_CXX_COMPILER}")
     endif()
+    if(MDRV_GENERATED_INCLUDE_DIR)
+        list(APPEND _neg_args "-I" "${MDRV_GENERATED_INCLUDE_DIR}")
+    endif()
+
+    foreach(_fam IN ITEMS f1 f4 h7)
+        string(TOUPPER "${_fam}" _fam_up)
+        set(_fam_dir "${MDRV_CAPS_${_fam_up}_INCLUDE_DIR}")
+        if(NOT _fam_dir AND EXISTS "${CMAKE_BINARY_DIR}/generated/${_fam}/include")
+            set(_fam_dir "${CMAKE_BINARY_DIR}/generated/${_fam}/include")
+        endif()
+        if(_fam_dir)
+            list(APPEND _neg_args "--family-include" "${_fam}=${_fam_dir}")
+        endif()
+    endforeach()
+
+    if(NOT EXISTS "${MDRV_REPO_ROOT}/include/mdrv")
+        list(APPEND _neg_args "--pre-skeleton")
+    endif()
+
     add_test(
         NAME static_negative_compile
         COMMAND "${Python3_EXECUTABLE}" ${_neg_args}
