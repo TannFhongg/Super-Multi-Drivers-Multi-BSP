@@ -1,0 +1,22 @@
+# ci/ruff.toml — Owned by Agent 3 (Quality)
+target-version = "py311"
+line-length = 100
+
+[lint]
+select = [
+  "E",
+  "F",
+  "W",
+  "I",
+  "B",
+  "UP",
+  "SIM",
+  "RUF",
+  "S",
+]
+ignore = [
+  "S603", # subprocess.run with shell=False and explicit arg lists is required
+]
+
+[lint.per-file-ignores]
+"tests/unit/tools/**" = ["S101"]

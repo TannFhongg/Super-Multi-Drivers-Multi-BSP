@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "complexity": {
+    "max_ccn": 10,
+    "max_function_lines": 60,
+    "max_file_lines": 600,
+    "max_parameters": 5,
+    "max_nesting_depth": 3
+  },
+  "stack": {
+    "default_warning_limit_bytes": 512,
+    "isr_frame_limit_bytes": 256,
+    "max_frame_limit_bytes": 512
+  },
+  "coverage": {
+    "ratchet_max_drop_pct": 0.2,
+    "phases": {
+      "P0": { "min_line_pct": 0.0, "min_branch_pct": 0.0 },
+      "P1": { "min_line_pct": 75.0, "min_branch_pct": 0.0 },
+      "P2": { "min_line_pct": 85.0, "min_branch_pct": 0.0 },
+      "P3": { "min_line_pct": 90.0, "min_branch_pct": 80.0 },
+      "P4": { "min_line_pct": 90.0, "min_branch_pct": 80.0 }
+    },
+    "timing_math_min_branch_pct": 100.0
+  }
+}
