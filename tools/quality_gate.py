@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from _mdrv_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, resolve_repo_root, run_cmd
+
+_NO_TESTS_RE = re.compile(r"No tests were found", re.IGNORECASE)
+_CACHE_HOME_RE = re.compile(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -48,16 +53,50 @@ def _skeleton_present(root: Path) -> bool:
     )
 
 
+def _resolve_preset_binary_dir(root: Path, preset_name: str) -> Path:
+    """Resolve `binaryDir` from CMakePresets.json, defaulting to `build/<preset>`."""
+    presets_file = root / "CMakePresets.json"
+    if presets_file.is_file():
+        try:
+            data = json.loads(presets_file.read_text(encoding="utf-8"))
+            for item in data.get("configurePresets", []):
+                if isinstance(item, dict) and item.get("name") == preset_name:
+                    raw_bdir = str(item.get("binaryDir", "")).strip()
+                    if raw_bdir:
+                        expanded = raw_bdir.replace("${sourceDir}", str(root)).replace(
+                            "${presetName}", preset_name
+                        )
+                        return Path(expanded)
+        except (json.JSONDecodeError, OSError):
+            pass
+    return root / "build" / preset_name
+
+
+def _validate_cmake_cache_not_stale(root: Path, build_dir: Path) -> str | None:
+    cache_path = build_dir / "CMakeCache.txt"
+    if not cache_path.is_file():
+        return f"Missing CMakeCache.txt in {build_dir} after configure"
+    m = _CACHE_HOME_RE.search(cache_path.read_text(encoding="utf-8", errors="replace"))
+    if not m:
+        return f"CMakeCache.txt missing CMAKE_HOME_DIRECTORY in {build_dir}"
+    cached_home = Path(m.group(1).strip()).resolve().as_posix()
+    expected_home = root.resolve().as_posix()
+    if os.name == "nt":
+        mismatch = cached_home.lower() != expected_home.lower()
+    else:
+        mismatch = cached_home != expected_home
+    if mismatch:
+        return (
+            f"Stale CMakeCache.txt in {build_dir}: CMAKE_HOME_DIRECTORY={cached_home} "
+            f"!= repo root {expected_home}"
+        )
+    return None
+
+
 def build_steps(root: Path, preset: str) -> list[GateStep]:
     """Construct ordered gate step list for the chosen preset."""
     py = sys.executable
     has_skeleton = _skeleton_present(root)
-
-    neg_cmd: list[str] = [py, str(root / "tools" / "check_negative_compile.py")]
-    if preset == "p0-tooling" and not has_skeleton:
-        neg_cmd.append("--pre-skeleton")
-
-    hdr_cmd: list[str] = [py, str(root / "tools" / "check_headers.py"), "--include-dir", "include"]
 
     steps: list[GateStep] = [
         GateStep(
@@ -131,22 +170,33 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
             (py, str(root / "tools" / "check_docs_links.py")),
             fast=True,
         ),
-        GateStep(
-            "negative-compile",
-            "G3",
-            tuple(neg_cmd),
-            fast=True,
-        ),
-        GateStep(
-            "headers",
-            "G3",
-            tuple(hdr_cmd),
-            fast=False,
-            requires_skeleton=(preset == "p0-tooling"),
-        ),
     ]
 
-    if preset in ("host-test", "ci"):
+    if preset == "p0-tooling":
+        neg_cmd: list[str] = [py, str(root / "tools" / "check_negative_compile.py")]
+        if not has_skeleton:
+            neg_cmd.append("--pre-skeleton")
+        steps.append(
+            GateStep(
+                "negative-compile",
+                "G3",
+                tuple(neg_cmd),
+                fast=True,
+            )
+        )
+        steps.append(
+            GateStep(
+                "headers",
+                "G3",
+                (py, str(root / "tools" / "check_headers.py"), "--include-dir", "include"),
+                fast=False,
+                requires_skeleton=True,
+            )
+        )
+    else:
+        # Integrated host-test and ci presets run CMake configure + build FIRST so
+        # generated per-family caps.h files exist, then CTest runs configured
+        # static_negative_compile and static_public_headers using CMake's compilers.
         steps.extend(
             [
                 GateStep(
@@ -164,7 +214,13 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
                 GateStep(
                     "ctest-host",
                     "G4",
-                    ("ctest", "--preset", "host-test", "--output-on-failure"),
+                    (
+                        "ctest",
+                        "--preset",
+                        "host-test",
+                        "--output-on-failure",
+                        "--no-tests=error",
+                    ),
                     fast=(preset == "host-test"),
                 ),
             ]
@@ -251,6 +307,7 @@ def main(argv: list[str] | None = None) -> int:
 
     results: list[StepResult] = []
     overall_rc = EXIT_OK
+    host_build_dir = _resolve_preset_binary_dir(root, "host-test")
 
     for step in steps:
         if step.requires_skeleton and not has_skeleton:
@@ -268,6 +325,16 @@ def main(argv: list[str] | None = None) -> int:
             rc = EXIT_ERROR
             out = str(exc)
         dt = round(time.monotonic() - t0, 3)
+
+        if rc == 0 and step.name == "cmake-host-configure":
+            stale_err = _validate_cmake_cache_not_stale(root, host_build_dir)
+            if stale_err is not None:
+                rc = EXIT_ERROR
+                out = f"{out}\n{stale_err}".strip()
+
+        if rc == 0 and step.name == "ctest-host" and _NO_TESTS_RE.search(out):
+            rc = EXIT_FAIL
+            out = f"{out}\nerror: CTest reported zero tests executed".strip()
 
         if rc == 0:
             status = "pass"
