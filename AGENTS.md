@@ -110,7 +110,9 @@ python tools/check_forbidden.py
 python tools/check_suppressions.py
 python tools/check_headers.py --include-dir include \
   -I build/host-test/generated/f1/include -D MDRV_FAMILY_F1=1
-python tools/check_negative_compile.py
+python tools/check_negative_compile.py --family-include f1=build/host-test/generated/f1/include \
+  --family-include f4=build/host-test/generated/f4/include \
+  --family-include h7=build/host-test/generated/h7/include
 python tools/check_complexity.py
 python tools/check_analyzed_files.py \
   --compile-db build/bluepill-debug/compile_commands.json \
