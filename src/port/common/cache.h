@@ -10,8 +10,23 @@
  * SCB_InvalidateDCache_by_Addr() / SCB_CleanInvalidateDCache_by_Addr(), which
  * accept any address and length and operate on the covering 32-byte lines.
  *
+ * Whole-line ownership rule for H7 invalidation (cache_dcache_invalidate):
+ * an invalidate discards the *entire* 32-byte cache line(s) covering
+ * [addr, addr + len), including bytes outside the requested range.  The caller
+ * must therefore own every cache line touched by the range, i.e. either
+ *   - the buffer starts at a 32-byte boundary and its length covers whole
+ *     lines (use MDRV_DMA_BUFFER / .dma_buffer, which is 32-byte aligned), or
+ *   - any dirty data sharing a boundary line is cleaned before the invalidate
+ *     (clean + invalidate, or clean first then invalidate).
+ * Invalidating a buffer that shares a line with dirty unrelated data loses
+ * those writes.  The host hooks receive the unaligned address/length exactly
+ * as passed; the M7 path forwards them unchanged to CMSIS, which rounds down
+ * to the line base and up to cover the end byte.
+ *
  * Under MDRV_HOST_TEST the M7 path is replaced by test hooks declared below so
- * cache operations can be observed and asserted on the host.
+ * cache operations can be observed and asserted on the host.  The hook
+ * declarations use C linkage so C++17 host tests can include this header
+ * directly.
  */
 #ifndef MDRV_PORT_COMMON_CACHE_H
 #define MDRV_PORT_COMMON_CACHE_H
@@ -24,9 +39,15 @@
 #endif
 
 #if defined(MDRV_HOST_TEST) && MDRV_HOST_TEST
+#ifdef __cplusplus
+extern "C" {
+#endif
 void mdrv_host_cache_clean(const void *addr, size_t len);
 void mdrv_host_cache_invalidate(const void *addr, size_t len);
 void mdrv_host_cache_clean_invalidate(const void *addr, size_t len);
+#ifdef __cplusplus
+}
+#endif
 #endif
 
 /* Clean (write back) the D-cache lines covering [addr, addr + len).
