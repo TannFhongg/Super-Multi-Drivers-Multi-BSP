@@ -57,8 +57,9 @@ def test_run_clang_tidy_filters_third_party_and_tests(fake_repo: Path) -> None:
     assert [p.resolve() for p in selected] == [src.resolve()]
 
 
-def test_quality_gate_host_test_fast_lists_and_enforces_ctest(
+def test_quality_gate_host_test_runs_configured_ctest_and_rejects_stale_or_zero(
     fake_repo: Path,
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     real_root = Path(__file__).resolve().parents[3]
@@ -66,49 +67,86 @@ def test_quality_gate_host_test_fast_lists_and_enforces_ctest(
     assert any(s.name == "build-bluepill-debug" for s in steps_ci)
     assert qgate_main(["--root", str(real_root), "--list", "--fast"]) == EXIT_OK
 
-    # host-test --fast MUST list cmake configure, build, and ctest
+    # host-test --fast runs configured CMake+CTest and MUST NOT run standalone
+    # negative-compile/headers before configure
     fast_host_steps = [s for s in build_steps(real_root, "host-test") if s.fast]
     names = [s.name for s in fast_host_steps]
-    assert "cmake-host-configure" in names
-    assert "cmake-host-build" in names
-    assert "ctest-host" in names
-    assert "negative-compile" in names
-    neg_step = next(s for s in fast_host_steps if s.name == "negative-compile")
-    assert "--pre-skeleton" not in neg_step.cmd
+    assert "negative-compile" not in names
+    assert "headers" not in names
+    assert names.index("cmake-host-configure") < names.index("cmake-host-build")
+    assert names.index("cmake-host-build") < names.index("ctest-host")
+    ctest_step = next(s for s in fast_host_steps if s.name == "ctest-host")
+    assert "--no-tests=error" in ctest_step.cmd
 
-    # Without CMakeLists.txt / CMakePresets.json, host-test --fast MUST NOT return 0
+    # Without skeleton, host-test and host-test --fast MUST fail
     assert qgate_main(["--root", str(fake_repo), "--preset", "host-test", "--fast"]) == EXIT_ERROR
     assert qgate_main(["--root", str(fake_repo), "--preset", "host-test"]) == EXIT_ERROR
 
-    # With skeleton files present, host-test --fast runs CMake & CTest and propagates fail
     (fake_repo / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.25)\n", "utf-8")
-    (fake_repo / "CMakePresets.json").write_text("{}\n", "utf-8")
+    (fake_repo / "CMakePresets.json").write_text(
+        json.dumps(
+            {
+                "version": 4,
+                "configurePresets": [
+                    {"name": "host-test", "binaryDir": "${sourceDir}/build/host-test"}
+                ],
+            }
+        ),
+        "utf-8",
+    )
 
-    executed: list[tuple[str, ...]] = []
+    host_build = fake_repo / "build" / "host-test"
+    host_build.mkdir(parents=True)
 
-    def fake_run_fail(
+    # Stale CMakeCache.txt pointing to wrong repo root must FAIL
+    other_dir = tmp_path / "wrong_repo"
+    other_dir.mkdir()
+    (host_build / "CMakeCache.txt").write_text(
+        f"CMAKE_HOME_DIRECTORY:INTERNAL={other_dir.as_posix()}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "quality_gate.run_cmd",
+        lambda cmd, cwd=None, timeout_s=300: subprocess.CompletedProcess(list(cmd), 0, "ok", ""),
+    )
+    assert qgate_main(["--root", str(fake_repo), "--preset", "host-test", "--fast"]) == EXIT_ERROR
+
+    # Fix cache home, then verify CTest reporting zero tests fails even if exit code was 0
+    (host_build / "CMakeCache.txt").write_text(
+        f"CMAKE_HOME_DIRECTORY:INTERNAL={fake_repo.resolve().as_posix()}\n",
+        encoding="utf-8",
+    )
+
+    def fake_zero_tests(
         cmd: Sequence[str],
         cwd: Path | None = None,
         timeout_s: int = 300,
     ) -> subprocess.CompletedProcess[str]:
-        executed.append(tuple(cmd))
+        out = "No tests were found!!!" if list(cmd[:2]) == ["ctest", "--preset"] else "ok"
+        return subprocess.CompletedProcess(list(cmd), 0, out, "")
+
+    monkeypatch.setattr("quality_gate.run_cmd", fake_zero_tests)
+    assert qgate_main(["--root", str(fake_repo), "--preset", "host-test", "--fast"]) == EXIT_FAIL
+
+    # Propagate real CTest failure and pass when configure + build + non-empty CTest pass
+    def fake_ctest_fail(
+        cmd: Sequence[str],
+        cwd: Path | None = None,
+        timeout_s: int = 300,
+    ) -> subprocess.CompletedProcess[str]:
         rc = 1 if list(cmd[:2]) == ["ctest", "--preset"] else 0
-        return subprocess.CompletedProcess(list(cmd), rc, "", "ctest failed" if rc else "")
+        return subprocess.CompletedProcess(list(cmd), rc, "1/1 Test #1: neg ... Failed", "")
 
-    monkeypatch.setattr("quality_gate.run_cmd", fake_run_fail)
-    rc_fail = qgate_main(["--root", str(fake_repo), "--preset", "host-test", "--fast", "--json"])
-    assert rc_fail == EXIT_FAIL
-    assert any(c[:3] == ("cmake", "--preset", "host-test") for c in executed)
-    assert any(c[:3] == ("cmake", "--build", "--preset") for c in executed)
-    assert any(c[:3] == ("ctest", "--preset", "host-test") for c in executed)
+    monkeypatch.setattr("quality_gate.run_cmd", fake_ctest_fail)
+    assert qgate_main(["--root", str(fake_repo), "--preset", "host-test", "--fast"]) == EXIT_FAIL
 
-    def fake_run_ok(
+    def fake_all_ok(
         cmd: Sequence[str],
         cwd: Path | None = None,
         timeout_s: int = 300,
     ) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(list(cmd), 0, "ok", "")
+        out = "4/4 Test #4: static_public_headers ... Passed" if cmd[0] == "ctest" else "ok"
+        return subprocess.CompletedProcess(list(cmd), 0, out, "")
 
-    monkeypatch.setattr("quality_gate.run_cmd", fake_run_ok)
-    rc_ok = qgate_main(["--root", str(fake_repo), "--preset", "host-test", "--fast", "--json"])
-    assert rc_ok == EXIT_OK
+    monkeypatch.setattr("quality_gate.run_cmd", fake_all_ok)
+    assert qgate_main(["--root", str(fake_repo), "--preset", "host-test", "--fast"]) == EXIT_OK
