@@ -16,7 +16,9 @@ set(MDRV_BOARD_H743VIT6 h743vit6)
 set(MDRV_BOARDS bluepill blackpill h743vit6)
 
 function(mdrv_board_info board)
-  get_filename_component(_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+  # CMAKE_CURRENT_FUNCTION_LIST_DIR is the directory of this file at the time the
+  # function was defined (cmake/), independent of the caller's list directory.
+  get_filename_component(_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
   set(_cmsis_core "${_root}/third_party/cmsis_core/Include")
   if(board STREQUAL "bluepill")
     set(MDRV_BOARD_FAMILY f1 PARENT_SCOPE)

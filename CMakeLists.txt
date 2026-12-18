@@ -137,6 +137,10 @@ add_library(mdrv_core STATIC
   src/core/crit.c
   src/core/status_str.c
 )
+if(MDRV_CROSS_BUILD)
+  # Freestanding firmware has no newlib; GCC may emit mem* calls (struct copy/zero).
+  target_sources(mdrv_core PRIVATE src/core/libc_min.c)
+endif()
 add_library(mdrv::core ALIAS mdrv_core)
 target_include_directories(mdrv_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
