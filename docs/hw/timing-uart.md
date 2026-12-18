@@ -1,0 +1,107 @@
+# Timing — USART/UART baud rate generation
+
+Sources: RM0008 Rev 21 §27.3.4, §27.6.3; RM0383 Rev 4 §19.3.4, §19.6.3, §19.6.4;
+RM0433 Rev 9 §48.5.7, §48.8.5, §48.8.14. DS5319 Table 41 / DS10314 Table 58 for
+tolerance context.
+
+All math is integer-only (`uint64_t` intermediates) and lives in a pure function in
+`src/uart/` (no register access) so it can be tested with fake clocks.
+
+## 1. Formula
+
+### F1 and F4 (`uart_v1`)
+
+- Oversampling by 16 only on F1 (RM0008 §27.3.4; `stm32f103xb.h` has no `OVER8`).
+- F4 supports `OVER8 = 0` (16×) and `OVER8 = 1` (8×) (RM0383 §19.3.4, §19.6.4).
+
+```
+OVER8 = 0:  baud = f_CK / (16 * USARTDIV)        =>  USARTDIV = f_CK / (16 * baud)
+OVER8 = 1:  baud = f_CK / (8  * USARTDIV)        =>  USARTDIV = 2 * f_CK / (16 * baud) = f_CK / (8 * baud)
+```
+
+`USARTDIV` is an unsigned fixed-point number in `USART_BRR`:
+
+- `OVER8 = 0`: `BRR[15:4]` = mantissa (12 bits), `BRR[3:0]` = fraction (4 bits),
+  fraction step = 1/16.
+- `OVER8 = 1`: `BRR[15:4]` = mantissa, `BRR[2:0]` = fraction (3 bits), fraction step =
+  1/8; **`BRR[3]` must be kept cleared** (RM0383 §19.6.3: "When OVER8=1, the
+  DIV_Fraction3 bit is not considered and must be kept cleared").
+
+Derivation of the integer BRR value:
+
+```
+OVER8 = 0:  brr = round( f_CK / baud )            // integer value of USARTDIV * 16
+            mantissa = brr >> 4; fraction = brr & 0xF
+OVER8 = 1:  usartdiv_x8 = round( 2 * f_CK / baud ) // integer value of USARTDIV * 8
+            mantissa = usartdiv_x8 >> 3; fraction = usartdiv_x8 & 0x7
+            brr = (mantissa << 4) | fraction
+```
+
+Rounding: round to nearest (`(num + den/2) / den` with `uint64_t` numerator
+`f_CK * 2` for OVER8=1). Carry from fraction to mantissa happens naturally because the
+integer rounding is done on the combined value (RM0383 §19.3.4 Example 3: `DIV_Fraction
+= 16 -> carry to mantissa`).
+
+### H7 (`uart_v2`)
+
+RM0433 §48.5.7: `usart_ker_ck_pres = usart_ker_ck / prescaler`, where `USART_PRESC`
+(RM0433 §48.8.14) divides `usart_ker_ck` by one of `/1, /2, /4, /6, /8, /10, /12, /16,
+/32, /64, /128, /256` (`PRESCALER[3:0]` = 0..11; other values behave as `/256`).
+Then the same `USARTDIV` formula applies with `f_CK = usart_ker_ck_pres`:
+
+```
+baud = usart_ker_ck / (prescaler * 16 * USARTDIV)      (OVER8 = 0)
+baud = usart_ker_ck / (prescaler * 8  * USARTDIV)      (OVER8 = 1)
+```
+
+RM0433 §48.5.7: "In case of oversampling by 16 and 8, USARTDIV must be greater than or
+equal to 16." (i.e. the mantissa must be >= 16; with `PRESC=0` and `OVER8=0`, the
+maximum baud is `f_CK / 256`).
+
+`USART_PRESC` can only be written with `UE = 0` (RM0433 §48.8.14).
+
+## 2. Range and error checks
+
+- Inputs: `f_CK > 0`, `baud > 0`.
+- `USARTDIV >= 16` (RM0433 §48.5.7): with `OVER8=0`, `brr = round(f_CK/baud)` must be
+  `>= 256`; with `OVER8=1`, `usartdiv_x8 >= 128`.
+- `USARTDIV <= 4095.9375` (12-bit mantissa + 4-bit fraction) — `brr <= 0xFFFF`; higher
+  values do not fit `BRR` → `MDRV_ERR_ARG`.
+- Actual baud: `actual = f_CK / (16 * brr / 16)` computed in integers:
+  - OVER8=0: `actual = f_CK * 16 / brr` (real); error `|actual - baud| * 1000 / baud`
+    in permille using `uint64_t`: `err_permille = (|f_CK*16 - baud*brr| * 1000) /
+    (baud * brr)`.
+  - OVER8=1: `actual = f_CK * 8 / usartdiv_x8`; error similarly.
+- **Baud error threshold**: A2 proposes `<= 2%` (20 permille) for v1.0 — to be confirmed
+  by ADR (open-questions OQ-10). Exceeding it returns `MDRV_ERR_ARG` before touching
+  registers (02 §3.4).
+- `OVER8=1` on F1: `MDRV_ERR_UNSUPPORTED` (not `ARG`) if the API exposes oversampling
+  selection; the v0.1 `mdrv_uart_config_t` does not expose OVER8, so the driver chooses
+  OVER16 on F1/F4 and may use OVER8 on F4/H7 only when it yields a smaller error (see
+  OQ-11 for whether the driver picks automatically).
+
+## 3. Worked examples (review values; golden vectors generated in P1)
+
+`actual = f_CK * 16 / (16 * brr) = f_CK / brr` for OVER8=0 (USARTDIV = brr/16).
+Error = `|actual - baud| * 100 / baud` %.
+
+| Family | f_CK (Hz) | baud | OVER8 | PRESC | brr (= round(f_CK/baud)) | BRR | actual baud | error |
+|---|---|---|---|---|---|---|---|---|
+| F1 BluePill | 36 000 000 (PCLK2) | 115200 | 0 | — | 313 | 0x0139 | 115 015.97 | 0.16 % |
+| F1 BluePill | 36 000 000 (PCLK1) | 115200 | 0 | — | 313 | 0x0139 | 115 015.97 | 0.16 % |
+| F4 BlackPill | 50 000 000 (PCLK1) | 115200 | 0 | — | 434 | 0x01B2 | 115 207.37 | 0.006 % |
+| F4 BlackPill | 100 000 000 (PCLK2) | 115200 | 0 | — | 868 | 0x0364 | 115 207.37 | 0.006 % |
+| H7 | 120 000 000 | 115200 | 0 | /1 (0) | 1042 | 0x0412 | 115 163.15 | 0.032 % |
+| H7 | 120 000 000 | 921600 | 0 | /1 (0) | 130 | 0x0082 | 923 076.92 | 0.16 % |
+| H7 | 120 000 000 | 9 600 000 | 0 | /1 (0) | round(12.5) = 12 or 13 → USARTDIV < 16 | — | — | `MDRV_ERR_ARG` (USARTDIV < 16) |
+| H7 | 120 000 000 | 115200 | 0 | /12 (6) | f_CK/12 = 10 MHz → 87 | 0x057 | 114 942.53 | 0.22 % |
+
+The exact integer vectors will be generated by A3's Python model from these formulas in
+P1 and checked into `tests/models/vectors/`; the table above is for review only.
+
+## 4. H7 kernel clock note
+
+`board_periph_clock_hz(MDRV_PERIPH_UART, id)` must return `usart_ker_ck` (after the
+`USART16SEL`/`USART234578SEL` mux). The driver divides it by the selected `PRESC`
+value internally; the port passes `usart_ker_ck` to the math function together with the
+chosen prescaler.
