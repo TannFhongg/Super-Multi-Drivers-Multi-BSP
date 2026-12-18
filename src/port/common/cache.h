@@ -19,7 +19,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if !(defined(MDRV_HOST_TEST) && MDRV_HOST_TEST)
 #include "mdrv_cmsis.h"
+#endif
 
 #if defined(MDRV_HOST_TEST) && MDRV_HOST_TEST
 void mdrv_host_cache_clean(const void *addr, size_t len);

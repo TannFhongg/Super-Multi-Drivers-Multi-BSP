@@ -40,11 +40,13 @@ ones are needed for P1.
 
 ## 3. Family macro on host targets
 
-`src/port/common/mdrv_cmsis.h` requires exactly one of `MDRV_FAMILY_F1/F4/H7` even under
-`MDRV_HOST_TEST=1` (the shadow CMSIS header is selected by that macro, and `RCC_BASE`
-comes from it). Please define the family macro on host targets that compile
-`src/port/**` (e.g. a `mdrv_add_port_test(family ...)` helper in `tests/CMakeLists.txt`,
-or `-DMDRV_FAMILY_F1=1` per register-shim test target). `mdrv_reg_shim.h` itself has no
+`reg.h`, `nvic.h` and `cache.h` compile under `MDRV_HOST_TEST=1` **without** any family
+macro or CMSIS header (verified: host GCC C11 + C++17 syntax). `rcc_periph.h` still
+needs one of `MDRV_FAMILY_F1/F4/H7` under `MDRV_HOST_TEST=1` because it reads `RCC_BASE`
+from the shadow CMSIS header selected by that macro. Please define the family macro on
+host targets that compile `rcc_periph.h` / `src/port/<family>/*.c`
+(e.g. a `mdrv_add_port_test(family ...)` helper in `tests/CMakeLists.txt`, or
+`-DMDRV_FAMILY_F1=1` per register-shim test target). `mdrv_reg_shim.h` itself has no
 family dependency.
 
 ## 4. Register shim expectations (P1, `tests/mocks/regs/`)
