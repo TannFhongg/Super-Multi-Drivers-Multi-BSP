@@ -43,14 +43,16 @@ HSE 8 MHz (OSC_IN/OSC_OUT crystal)
 
 1. `RCC_CR.HSEON = 1`, wait `HSERDY` with bounded spin (`BOARD_HSE_SPIN_LIMIT`).
 2. `FLASH_ACR.LATENCY = 2` (010b), `PRFTBE = 1`, read back.
-3. `RCC_CFGR`: `HPRE=/1`, `PPRE1=/2`, `PPRE2=/1`, `PLLSRC=HSE`, `PLLMUL=x9`.
-4. `RCC_CR.PLLON = 1`, wait `PLLRDY` bounded.
-5. `RCC_CFGR.SW = PLL`, wait `SWS == PLL`.
+3. `RCC_CFGR`: `PLLSRC=HSE`, `PLLMUL=x9` (encoded `7 = BOARD_PLL_MUL - 2`), wait `PLLRDY` bounded, then `HPRE=/1`, `PPRE1=/2`, `PPRE2=/1`.
+4. `RCC_CFGR.SW = PLL`, wait `(RCC_CFGR & SWS_Msk) == SWS_PLL`.
 
-Failure handling: if HSE or PLL does not become ready within the bound, the
-BSP clears `HSEON`/`PLLON`, restores prescalers and 0 WS, and runs from HSI
-8 MHz; `board_clock_hz()` reports 8 MHz on all buses so drivers compute valid
-timing instead of assuming 72 MHz. This fallback is `UNTESTED-HW`.
+Failure handling: on any bounded wait failure (HSE, PLL, or `SWS == PLL`), the
+BSP enables HSI, waits for `HSIRDY`, requests `SW = HSI`, and confirms
+`SWS == HSI` before restoring `/1` prescalers, 0 WS flash latency, and turning
+off `PLLON`/`HSEON`; `board_clock_hz()` then reports 8 MHz on all buses. If HSI
+readiness or `SWS == HSI` fails to confirm, flash latency and dividers are left
+untouched, `board_clock_hz()`/`board_periph_clock_hz()` report 0 Hz, and
+SysTick stays off. This fallback is `UNTESTED-HW`.
 
 ## 4. Flash / memory
 

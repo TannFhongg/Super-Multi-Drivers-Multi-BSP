@@ -53,14 +53,15 @@ a different PLLN/VOS table (ADR-0010).
    `PWR_CSR.VOSRDY`.
 2. `RCC_CR.HSEON = 1`, wait `HSERDY` bounded.
 3. `FLASH_ACR.LATENCY = 3`, enable `PRFTEN`, `ICEN`, `DCEN` (ART accelerator).
-4. `RCC_PLLCFGR`: PLLM=25, PLLN=200, PLLP=00 (÷2), PLLSRC=HSE, PLLQ=4.
+4. `RCC_PLLCFGR`: PLLM=25, PLLN=200, PLLP=00 (÷2), PLLSRC=HSE, PLLQ=4; `RCC_CR.PLLON = 1`, wait `PLLRDY` bounded.
 5. `RCC_CFGR`: HPRE=/1, PPRE1=/2, PPRE2=/1.
-6. `RCC_CR.PLLON = 1`, wait `PLLRDY` bounded.
-7. `RCC_CFGR.SW = PLL`, wait `SWS == PLL`.
+6. `RCC_CFGR.SW = PLL`, wait `(RCC_CFGR & SWS_Msk) == SWS_PLL`.
 
-Failure handling: any bounded wait failure falls back to HSI 16 MHz with all
-prescalers /1 and 0 WS; `board_clock_hz()` reports 16 MHz everywhere.
-`UNTESTED-HW`.
+Failure handling: on any bounded wait failure, the BSP ensures `HSIRDY` and
+confirms `SWS == HSI` before restoring `/1` prescalers, 0 WS flash latency, and
+turning off `PLLON`/`HSEON`; `board_clock_hz()` then reports 16 MHz everywhere.
+If HSI readiness or `SWS == HSI` fails to confirm, flash latency and dividers
+stay unchanged, reported clocks drop to 0 Hz, and SysTick stays off. `UNTESTED-HW`.
 
 ## 4. Pins / AF chosen (`board_pinmux`, DS10314 Table 9, UFQFPN48-bonded only)
 

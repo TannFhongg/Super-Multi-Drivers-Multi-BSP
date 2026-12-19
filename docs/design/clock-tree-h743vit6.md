@@ -82,11 +82,15 @@ if `PWR_CSR1.ACTVOSRDY == 0` (Run* mode after POR), write `PWR_CR3` with
    (D2PPRE1=/2, D2PPRE2=/2), `D3CFGR` (D3PPRE=/4).
 10. Kernel muxes: `D2CCIP1R` SPI123SEL=000, FDCANSEL=01; `D2CCIP2R` all 000;
     `D3CCIPR` all 000.
-11. `RCC_CFGR.SW = 011` (PLL1), wait `SWS == 011`.
+11. `RCC_CFGR.SW = 011` (PLL1), wait `(RCC_CFGR & SWS_Msk) == SWS_PLL1`.
 
-Failure handling: any bounded wait failure falls back to HSI 64 MHz with all
-prescalers /1, 4 WS, and `board_clock_hz()` / `board_periph_clock_hz()` report
-64 MHz everywhere. `UNTESTED-HW`.
+Failure handling: on any bounded wait failure, the BSP ensures `HSIRDY` (and
+`HSIDIV=/1`) and confirms `SWS == HSI` before restoring `/1` bus prescalers,
+writing 4 WS flash latency, and turning off `PLL1ON`/`HSEON`. CPU/HCLK/APB
+clocks then report 64 MHz, while `pll1_q_ck`-derived kernel clocks (`SPI1-3`,
+`FDCAN1/2`) report `0 Hz` because `pll1_q_ck` is unavailable. If HSI
+readiness or `SWS == HSI` fails to confirm, flash latency and dividers stay
+unchanged, all reported clocks drop to 0 Hz, and SysTick stays off. `UNTESTED-HW`.
 
 ## 4. Pins / AF chosen (`board_pinmux`, DS12110 Rev 11 Table 10, LQFP100 only)
 
