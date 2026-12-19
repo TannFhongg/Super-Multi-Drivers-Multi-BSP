@@ -394,11 +394,15 @@ void mdrv_uart_irq_handler(mdrv_uart_id_t id) {
     if (u == NULL) {
         return;
     }
-    uint32_t p = mdrv_uart_port_status(&ust(u)->ps);
+    uart_state_t s;
+    mdrv_crit_key_t key2;
+    uget(u, &s, &key2);
+    uint32_t p = mdrv_uart_port_status(&s.ps);
+    uint32_t fl = s.flags;
+    mdrv_crit_unlock(key2);
     if ((p & (MDRV_UART_PSTAT_RXNE | ERR_MASK)) != 0U) {
         rx_isr(u);
     }
-    uint32_t fl = ust(u)->flags;
     if (((p & (MDRV_UART_PSTAT_TC | MDRV_UART_PSTAT_TXE)) != 0U) &&
         ((fl & (F_TX_ACTIVE | F_TX_WAITTC)) != 0U)) {
         tx_isr(u);

@@ -71,52 +71,34 @@ static uintptr_t ptr_load(const uint32_t *slot) {
     return (uintptr_t)v;
 }
 
-static void mem_store(uint32_t *slot, const void *p) {
-    ptr_store(slot, (uintptr_t)p);
+static void mem_store(uint32_t *slot, const void *p) { ptr_store(slot, (uintptr_t)p); }
+static void *mem_load(const uint32_t *slot) { return (void *)ptr_load(slot); }
+
+
+/* Strict-aliasing-safe copy of the backend state inside the handle. */
+static void ps_load(const mdrv_dma_t *d, mdrv_dma_port_state_t *ps) {
+    (void)memcpy(ps, &d->priv[DMA_W_PS], sizeof(*ps));
+}
+static void ps_store(mdrv_dma_t *d, const mdrv_dma_port_state_t *ps) {
+    (void)memcpy(&d->priv[DMA_W_PS], ps, sizeof(*ps));
 }
 
-static void *mem_load(const uint32_t *slot) {
-    return (void *)ptr_load(slot);
-}
-
-static void cb_store(uint32_t *slot, mdrv_dma_cb_t cb) {
-    ptr_store(slot, (uintptr_t)cb);
-}
-
-static mdrv_dma_cb_t cb_load(const uint32_t *slot) {
-    return (mdrv_dma_cb_t)ptr_load(slot);
-}
-
-static mdrv_dma_port_state_t *port_state(mdrv_dma_t *d) {
-    return (mdrv_dma_port_state_t *)(void *)&d->priv[DMA_W_PS];
-}
-
-static void hdr_load(const mdrv_dma_t *d, dma_hdr_t *out) {
-    (void)memcpy(out, d->priv, sizeof(*out));
-}
-
-static void hdr_store(mdrv_dma_t *d, const dma_hdr_t *h) {
-    (void)memcpy(d->priv, h, sizeof(*h));
-}
-
+static void hdr_load(const mdrv_dma_t *d, dma_hdr_t *out) { (void)memcpy(out, d->priv, sizeof(*out)); }
+static void hdr_store(mdrv_dma_t *d, const dma_hdr_t *h) { (void)memcpy(d->priv, h, sizeof(*h)); }
 static uint32_t hdr_state(const dma_hdr_t *h) {
     return (h->words[DMA_W_FLAGS] >> DMA_STATE_SHIFT) & DMA_STATE_MASK;
 }
 
 static void hdr_set_state(dma_hdr_t *h, uint32_t state) {
-    h->words[DMA_W_FLAGS] = (h->words[DMA_W_FLAGS] & ~(uint32_t)DMA_STATE_MASK) |
-                            ((state & DMA_STATE_MASK) << DMA_STATE_SHIFT);
+    h->words[DMA_W_FLAGS] = (h->words[DMA_W_FLAGS] & ~(uint32_t)DMA_STATE_MASK) | (state & DMA_STATE_MASK);
 }
 
 static void hdr_set_last(dma_hdr_t *h, uint32_t status) {
-    uint32_t clear = ~(((uint32_t)DMA_LAST_MASK) << DMA_LAST_SHIFT);
-    h->words[DMA_W_FLAGS] =
-        (h->words[DMA_W_FLAGS] & clear) | ((status & DMA_LAST_MASK) << DMA_LAST_SHIFT);
+    h->words[DMA_W_FLAGS] = (h->words[DMA_W_FLAGS] & ~(((uint32_t)DMA_LAST_MASK) << DMA_LAST_SHIFT)) |
+                            ((status & DMA_LAST_MASK) << DMA_LAST_SHIFT);
 }
 
-static bool hdr_is_init(const dma_hdr_t *h) {
-    return h->words[DMA_W_MAGIC] == DMA_MAGIC;
-}
+static bool hdr_is_init(const dma_hdr_t *h) { return h->words[DMA_W_MAGIC] == DMA_MAGIC; }
 
 static uint32_t width_bytes(uint32_t width) {
     if (width == (uint32_t)MDRV_DMA_WIDTH_16) {
@@ -210,11 +192,13 @@ mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_t *cfg) {
         return MDRV_ERR_BUSY;
     }
     (void)memset(h.words, 0, sizeof(h.words));
-    (void)memset(port_state(d), 0, sizeof(mdrv_dma_port_state_t));
     mdrv_dma_owners[ci][si] = d;
     mdrv_crit_unlock(key);
 
-    st = mdrv_dma_port_init(port_state(d), cfg);
+    mdrv_dma_port_state_t ps;
+    (void)memset(&ps, 0, sizeof(ps));
+    st = mdrv_dma_port_init(&ps, cfg);
+    ps_store(d, &ps);
     if (st != MDRV_OK) {
         key = mdrv_crit_lock();
         if (mdrv_dma_owners[ci][si] == d) {
@@ -232,7 +216,7 @@ mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_t *cfg) {
                           ((uint32_t)cfg->width << DMA_DESC_WIDTH_POS) |
                           ((uint32_t)cfg->priority << DMA_DESC_PRIO_POS) |
                           (cfg->circular ? DMA_CIRC_BIT : 0UL);
-    cb_store(&h.words[DMA_W_CB], cfg->cb);
+    ptr_store(&h.words[DMA_W_CB], (uintptr_t)cfg->cb);
     mem_store(&h.words[DMA_W_CBCTX], cfg->cb_ctx);
     key = mdrv_crit_lock();
     hdr_store(d, &h);
@@ -262,9 +246,12 @@ static mdrv_status_t dma_abort_flow(mdrv_dma_t *d, bool *was_init) {
         mdrv_crit_unlock(key);
         return MDRV_OK;
     }
-    mdrv_dma_port_irq_disable(port_state(d));
+    mdrv_dma_port_state_t ps;
+    ps_load(d, &ps);
+    mdrv_dma_port_irq_disable(&ps);
+    ps_store(d, &ps);
     if (state == DMA_ST_ACTIVE) {
-        cb = cb_load(&h.words[DMA_W_XCB]);
+        cb = (mdrv_dma_cb_t)ptr_load(&h.words[DMA_W_XCB]);
         ctx = mem_load(&h.words[DMA_W_XCTX]);
         active = true;
         hdr_set_state(&h, DMA_ST_READY);
@@ -273,7 +260,9 @@ static mdrv_status_t dma_abort_flow(mdrv_dma_t *d, bool *was_init) {
     }
     mdrv_crit_unlock(key);
 
-    mdrv_status_t stop = mdrv_dma_port_stop(port_state(d), DMA_STOP_TIMEOUT_MS);
+    ps_load(d, &ps);
+    mdrv_status_t stop = mdrv_dma_port_stop(&ps, DMA_STOP_TIMEOUT_MS);
+    ps_store(d, &ps);
     key = mdrv_crit_lock();
     hdr_load(d, &h);
     if (stop != MDRV_OK) {
@@ -325,7 +314,10 @@ mdrv_status_t mdrv_dma_deinit(mdrv_dma_t *d) {
     hdr_store(d, &h);
     mdrv_crit_unlock(key);
 
-    mdrv_dma_port_deinit(port_state(d));
+    mdrv_dma_port_state_t ps;
+    ps_load(d, &ps);
+    mdrv_dma_port_deinit(&ps);
+    ps_store(d, &ps);
     key = mdrv_crit_lock();
     (void)memset(d->priv, 0, sizeof(d->priv));
     mdrv_crit_unlock(key);
@@ -387,10 +379,10 @@ static void dma_start_commit(mdrv_dma_t *d, const dma_start_req_t *rq) {
     h.words[DMA_W_PERIPH] = rq->periph_addr;
     mem_store(&h.words[DMA_W_MEM], rq->mem);
     if (rq->override_cb) {
-        cb_store(&h.words[DMA_W_XCB], rq->cb);
+        ptr_store(&h.words[DMA_W_XCB], (uintptr_t)rq->cb);
         mem_store(&h.words[DMA_W_XCTX], rq->ctx);
     } else {
-        cb_store(&h.words[DMA_W_XCB], cb_load(&h.words[DMA_W_CB]));
+        ptr_store(&h.words[DMA_W_XCB], ptr_load(&h.words[DMA_W_CB]));
         mem_store(&h.words[DMA_W_XCTX], mem_load(&h.words[DMA_W_CBCTX]));
     }
     hdr_store(d, &h);
@@ -426,7 +418,10 @@ static mdrv_status_t dma_start_run(mdrv_dma_t *d, const dma_start_req_t *rq) {
         return MDRV_ERR_BUSY;
     }
     dma_start_commit(d, rq);
-    st = mdrv_dma_port_start(port_state(d), rq->dir, rq->mem, rq->periph_addr, rq->count);
+    mdrv_dma_port_state_t ps;
+    ps_load(d, &ps);
+    st = mdrv_dma_port_start(&ps, rq->dir, rq->mem, rq->periph_addr, rq->count);
+    ps_store(d, &ps);
     if (st != MDRV_OK) {
         key = mdrv_crit_lock();
         hdr_load(d, &h);
@@ -507,7 +502,10 @@ mdrv_status_t mdrv_dma_wait(mdrv_dma_t *d, uint32_t timeout_ms) {
     }
     mdrv_timeout_t deadline = mdrv_timeout_start(mdrv_tick_now_ms(), timeout_ms);
     for (;;) {
-        mdrv_dma_port_wait_poll(port_state(d));
+        mdrv_dma_port_state_t ps;
+        ps_load(d, &ps);
+        mdrv_dma_port_wait_poll(&ps);
+        ps_store(d, &ps);
         key = mdrv_crit_lock();
         hdr_load(d, &h);
         uint32_t st_now = hdr_state(&h);
@@ -556,7 +554,7 @@ static bool dma_irq_commit(mdrv_dma_t *d, mdrv_status_t st, mdrv_irq_ctx_t *out)
         out->mem = mem_load(&h.words[DMA_W_MEM]);
         uint32_t width = desc_get(hdr_desc(&h), DMA_DESC_WIDTH_POS);
         out->bytes = (size_t)h.words[DMA_W_COUNT] * (size_t)width_bytes(width);
-        out->cb = cb_load(&h.words[DMA_W_XCB]);
+        out->cb = (mdrv_dma_cb_t)ptr_load(&h.words[DMA_W_XCB]);
         out->ctx = mem_load(&h.words[DMA_W_XCTX]);
         out->invalidate = (dir == (uint32_t)MDRV_DMA_PERIPH2MEM) ||
                           (dir == (uint32_t)MDRV_DMA_MEM2MEM);
@@ -581,7 +579,11 @@ void mdrv_dma_irq_handler(mdrv_dma_ctrl_t ctrl, uint8_t channel) {
         return;
     }
     mdrv_status_t st = MDRV_OK;
-    if (!mdrv_dma_port_irq_ack(port_state(d), &st)) {
+    mdrv_dma_port_state_t ps;
+    ps_load(d, &ps);
+    bool terminal = mdrv_dma_port_irq_ack(&ps, &st);
+    ps_store(d, &ps);
+    if (!terminal) {
         return; /* spurious IRQ or circular wrap: keep running */
     }
     mdrv_irq_ctx_t out = {NULL, NULL, 0U, false, NULL};

@@ -50,7 +50,13 @@ typedef struct {
 _Static_assert(sizeof(uart_state_t) <= sizeof(((mdrv_uart_t *)0)->priv),
                "UART private state exceeds mdrv_uart_t storage");
 
-static uart_state_t *ust(mdrv_uart_t *u) { return (uart_state_t *)(void *)u->priv; }
+/* Strict-aliasing-safe access to the port state inside the handle: copy in/out
+ * with memcpy instead of type-punning the uint32_t priv array. */
+static void uart_ps_load(const mdrv_uart_t *u, mdrv_uart_port_state_t *ps) {
+    (void)memcpy(ps, (const void *)((const uint8_t *)u->priv + offsetof(uart_state_t, ps)),
+                 sizeof(*ps));
+}
+
 
 static void uget(const mdrv_uart_t *u, uart_state_t *s, mdrv_crit_key_t *key) {
     *key = mdrv_crit_lock();
@@ -236,7 +242,9 @@ static inline void tx_dma_cb(mdrv_dma_t *d, mdrv_xfer_event_t ev, mdrv_status_t 
         tx_dma_done(u);
         return;
     }
-    mdrv_uart_port_tx_irq_set(&ust(u)->ps, false, false);
+    mdrv_uart_port_state_t lps;
+    uart_ps_load(u, &lps);
+    mdrv_uart_port_tx_irq_set(&lps, false, false);
     uart_complete(u, true, (st != MDRV_OK) ? st : MDRV_ERR_DMA, MDRV_EVENT_ERROR);
 }
 #endif
@@ -399,7 +407,9 @@ static inline void rx_dma_cb(mdrv_dma_t *d, mdrv_xfer_event_t ev, mdrv_status_t 
     if (aborting) {
         return;
     }
-    mdrv_uart_port_dma_set(&ust(u)->ps, false, false);
+    mdrv_uart_port_state_t lps;
+    uart_ps_load(u, &lps);
+    mdrv_uart_port_dma_set(&lps, false, false);
     bool ok = (ev == MDRV_EVENT_COMPLETE);
     uart_complete(u, false, ok ? MDRV_OK : ((st != MDRV_OK) ? st : MDRV_ERR_DMA),
                   ok ? MDRV_EVENT_COMPLETE : MDRV_EVENT_ERROR);
@@ -461,13 +471,17 @@ static inline mdrv_status_t dir_wait(mdrv_uart_t *u, bool tx, uint32_t timeout_m
         if ((timeout_ms == 0U) || timeout_hit(deadline, timeout_ms)) {
             return MDRV_ERR_TIMEOUT;
         }
-        mdrv_uart_port_wait_poll(&ust(u)->ps);
+        mdrv_uart_port_state_t lps;
+        uart_ps_load(u, &lps);
+        mdrv_uart_port_wait_poll(&lps);
     }
 }
 
 static inline mdrv_status_t tx_poll(mdrv_uart_t *u, const uint8_t *buf, size_t len,
                              uint32_t timeout_ms) {
-    mdrv_uart_port_state_t *ps = &ust(u)->ps;
+    mdrv_uart_port_state_t lps;
+    mdrv_uart_port_state_t *ps = &lps;
+    uart_ps_load(u, ps);
     mdrv_timeout_t deadline = mdrv_timeout_start(mdrv_tick_now_ms(), timeout_ms);
     size_t i = 0U;
     while (i < len) {
@@ -487,7 +501,9 @@ static inline mdrv_status_t tx_poll(mdrv_uart_t *u, const uint8_t *buf, size_t l
 }
 
 static inline mdrv_status_t rx_poll(mdrv_uart_t *u, uint8_t *buf, size_t len, uint32_t timeout_ms) {
-    mdrv_uart_port_state_t *ps = &ust(u)->ps;
+    mdrv_uart_port_state_t lps;
+    mdrv_uart_port_state_t *ps = &lps;
+    uart_ps_load(u, ps);
     mdrv_timeout_t deadline = mdrv_timeout_start(mdrv_tick_now_ms(), timeout_ms);
     size_t got = 0U;
     while (got < len) {
