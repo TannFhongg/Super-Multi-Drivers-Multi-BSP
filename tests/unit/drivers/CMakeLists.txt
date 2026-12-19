@@ -26,6 +26,65 @@ if(NOT _mdrv_driver_sources_ok)
     return()
 endif()
 
+# Real register-backend regression tests against A3's shadow CMSIS bank via
+# mdrv_add_backend_test() (tests/CMakeLists.txt). Registered independently of
+# the fake-port targets; skipped cleanly when A3's backend-test helper or the
+# backend sources are absent.
+set(_mdrv_backend_inc "${CMAKE_CURRENT_SOURCE_DIR}/../../mocks/regs/backends")
+set(_mdrv_backend_support "${_mdrv_backend_inc}/backend_test_support.c")
+if(COMMAND mdrv_add_backend_test AND EXISTS "${_mdrv_backend_support}")
+    foreach(_fam IN ITEMS f1 f4 h7)
+        string(TOUPPER "${_fam}" _fam_up)
+        if(NOT TARGET "mdrv_shadow_${_fam}")
+            continue()
+        endif()
+        set(_bsrc "${_mdrv_drv_src_dir}/port/${_fam}")
+        if(_fam STREQUAL "h7")
+            set(_uart_src "${_bsrc}/uart_v2.c")
+        else()
+            set(_uart_src "${_bsrc}/uart_v1.c")
+        endif()
+
+        if(EXISTS "${_bsrc}/dma_${_fam}.c" AND EXISTS "${_bsrc}/dma_map_${_fam}.c" AND
+           EXISTS "${_bsrc}/irq_dma.c")
+            mdrv_add_backend_test("test_driver_backend_dma_${_fam}" "${_fam_up}"
+                SOURCES
+                    "${_mdrv_backend_support}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/test_driver_backend_dma.c"
+                    "${_bsrc}/dma_${_fam}.c"
+                    "${_bsrc}/dma_map_${_fam}.c"
+                    "${_bsrc}/irq_dma.c"
+                DEFINES
+                    MDRV_DMA_DEFINE_IRQ_HANDLERS=1
+                INCLUDES
+                    "${_mdrv_backend_inc}"
+            )
+            set_target_properties("test_driver_backend_dma_${_fam}" PROPERTIES
+                C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        endif()
+
+        if(EXISTS "${_uart_src}" AND EXISTS "${_bsrc}/irq_uart.c")
+            mdrv_add_backend_test("test_driver_backend_uart_${_fam}" "${_fam_up}"
+                SOURCES
+                    "${_mdrv_backend_support}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/test_driver_backend_uart.c"
+                    "${_uart_src}"
+                    "${_bsrc}/irq_uart.c"
+                DEFINES
+                    MDRV_UART_DEFINE_IRQ_HANDLERS=1
+                INCLUDES
+                    "${_mdrv_backend_inc}"
+            )
+            set_target_properties("test_driver_backend_uart_${_fam}" PROPERTIES
+                C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        endif()
+    endforeach()
+else()
+    message(STATUS
+        "mdrv driver tests: real-backend regression tests skipped "
+        "(mdrv_add_backend_test or backend_test_support.c unavailable)")
+endif()
+
 if(NOT TARGET mdrv_fake_dma_port_f1 OR NOT TARGET mdrv_fake_uart_port_f1)
     message(STATUS "mdrv driver tests: fake port targets unavailable; skipped")
     return()
