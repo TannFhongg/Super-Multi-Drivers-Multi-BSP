@@ -1,4 +1,4 @@
-/* dma_h7.c â DMA1/DMA2 stream backend for STM32H743 with DMAMUX1.
+/* dma_h7.c - DMA1/DMA2 stream backend for STM32H743 with DMAMUX1.
  *
  * The stream register layout matches F4 (LISR/HISR/LIFCR/HIFCR, SxCR, SxNDTR,
  * SxPAR, SxM0AR, SxFCR). Differences from F4:
@@ -32,6 +32,11 @@
 #include "port/common/reg.h"
 #include "port/common/rcc_periph.h"
 
+/* Declared by the A2 port contract snapshot; the portable header update is
+ * owned by A1. Declared locally so this backend builds with
+ * -Wmissing-prototypes until that header change lands. */
+void mdrv_dma_port_clock_release(uint32_t ctrl_index);
+
 _Static_assert(offsetof(DMA_Stream_TypeDef, CR) == 0x00U, "DMA_SxCR offset");
 _Static_assert(offsetof(DMA_Stream_TypeDef, NDTR) == 0x04U, "DMA_SxNDTR offset");
 _Static_assert(offsetof(DMA_Stream_TypeDef, PAR) == 0x08U, "DMA_SxPAR offset");
@@ -53,6 +58,9 @@ enum { PS_MAGIC = 0, PS_CTRL, PS_STREAM, PS_CFG, PS_FLAGS, PS_WORDS_USED };
 #define CFG_PRIO_MASK 0x3UL
 #define CFG_REQ_MASK 0x7FUL
 #define FLAG_STARTED (1UL << 0U)
+
+/* Short bounded internal wait for EN=0 before init/start reprogramming. */
+#define DMA_EN_CLEAR_TIMEOUT_MS 10U
 
 #define FLAG_FEIF  (1UL << 0U)
 #define FLAG_DMEIF (1UL << 2U)
@@ -160,6 +168,25 @@ static rcc_periph_t rcc_for_ctrl(uint32_t ci) {
     return (ci == 0U) ? RCC_PERIPH_DMA1 : RCC_PERIPH_DMA2;
 }
 
+/* Clear EN and wait until it reads 0, bounded by timeout_ms.
+ * RM0433 §15.3.17 / §15.5.5: a stream must be disabled before reprogramming. */
+static uint8_t disable_stream_bounded(uint32_t ci, uint32_t s, uint32_t timeout_ms) {
+    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
+    reg_clear_bits32(cr, DMA_SxCR_EN);
+    return reg_wait_bits32(cr, DMA_SxCR_EN, 0U, timeout_ms, board_tick_ms);
+}
+
+/* RM0433 §15.5.10: DMDIS=0 enables direct mode, DMDIS=1 enables FIFO mode.
+ * FTH=01 (half full) matches the reset value and is kept in both modes.
+ * Direct mode is forbidden in MEM2MEM (RM0433 §15.3.8). */
+static uint32_t fcr_value(bool mem2mem) {
+    uint32_t value = (uint32_t)DMA_SxFCR_FTH_0;
+    if (mem2mem) {
+        value |= (uint32_t)DMA_SxFCR_DMDIS;
+    }
+    return value;
+}
+
 /* RM0433 Table 124: USART/UART request lines (not contiguous). */
 static bool is_uart_request(uint32_t req) {
     return ((req >= 41U) && (req <= 46U)) || ((req >= 63U) && (req <= 66U)) ||
@@ -196,18 +223,24 @@ mdrv_status_t mdrv_dma_port_init(mdrv_dma_port_state_t *ps, const mdrv_dma_confi
     uint32_t ci = (uint32_t)cfg->ctrl;
     uint32_t s = cfg->channel;
     if (!rcc_periph_enable(rcc_for_ctrl(ci))) {
-        return MDRV_ERR_ARG;
+        return MDRV_ERR_UNSUPPORTED;
     }
-    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
-    reg_clear_bits32(cr, DMA_SxCR_EN);
+    mask_irq(ci, s);
+    if (disable_stream_bounded(ci, s, DMA_EN_CLEAR_TIMEOUT_MS) == 0U) {
+        /* Channel did not disable: do not reprogram it or initialise *ps. */
+        return MDRV_ERR_TIMEOUT;
+    }
     clear_stream_flags(ci, s);
-    /* Direct mode (DMDIS=1), FTH=01 as reset; avoids FIFO burst constraints. */
-    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, FCR)),
-                DMA_SxFCR_DMDIS | DMA_SxFCR_FTH_0);
+    /* Peripheral transfers default to direct mode (DMDIS=0, FTH=01);
+     * MEM2MEM switches to FIFO mode (DMDIS=1) in mdrv_dma_port_start(). */
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, FCR)), fcr_value(false));
     /* DMAMUX1 request selection: DMAREQ_ID only, synchronisation disabled
      * (RM0433 §17.6.1: SOIE/EGE/SE/SPOL/NBREQ/SYNC_ID kept 0). */
-    reg_write32(mux_reg(ci, s), (uint32_t)cfg->request & DMAMUX_CxCR_DMAREQ_ID_Msk);
-    reg_write32(cr, 0U);
+    reg_write32(mux_reg(ci, s), (uint32_t)cfg->request & (uint32_t)DMAMUX_CxCR_DMAREQ_ID_Msk);
+    /* ES0392 Rev 16 §2.20.4: set reserved bit 20 (CMSIS DMA_SxCR_TRBUFF) on
+     * streams serving USART/UART request lines to avoid stream lock-up. */
+    uint32_t cr_init = is_uart_request(cfg->request) ? (uint32_t)DMA_SxCR_TRBUFF : 0U;
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), cr_init);
     (void)memset(ps, 0, sizeof(*ps));
     ps->words[PS_MAGIC] = PS_MAGIC_VALUE;
     ps->words[PS_CTRL] = ci;
@@ -225,13 +258,27 @@ void mdrv_dma_port_deinit(mdrv_dma_port_state_t *ps) {
     uint32_t s = 0U;
     if (ps_decode(ps, &ci, &s)) {
         mask_irq(ci, s);
-        reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), 0U);
-        reg_write32(mux_reg(ci, s), 0U);
+        /* Best-effort bounded disable; never reset or gate the shared
+         * controller clock here (another stream may still be owned). Only
+         * rewrite the stream configuration once EN reads 0 (RM0433 §15.3.17). */
+        if (disable_stream_bounded(ci, s, DMA_EN_CLEAR_TIMEOUT_MS) != 0U) {
+            reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), 0U);
+            reg_write32(mux_reg(ci, s), 0U);
+        }
         clear_stream_flags(ci, s);
     }
     if (ps != NULL) {
         (void)memset(ps, 0, sizeof(*ps));
     }
+}
+
+/* Gate the shared controller bus clock off. Called by the portable core only
+ * when the last owner of `ctrl_index` has been released. */
+void mdrv_dma_port_clock_release(uint32_t ctrl_index) {
+    if (ctrl_index >= (uint32_t)MDRV_DMA_MAX_CONTROLLERS) {
+        return;
+    }
+    (void)rcc_periph_disable(rcc_for_ctrl(ctrl_index));
 }
 
 static uint32_t cr_value(uint32_t cfg, mdrv_dma_dir_t dir, bool circular, uint32_t req) {
@@ -283,19 +330,25 @@ mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
     if (chk != MDRV_OK) {
         return chk;
     }
+    /* RM0433 §15.3.17: the stream must be disabled before reprogramming. If
+     * EN does not clear, leave the channel untouched and report TIMEOUT. */
+    if (disable_stream_bounded(ci, s, DMA_EN_CLEAR_TIMEOUT_MS) == 0U) {
+        return MDRV_ERR_TIMEOUT;
+    }
     bool circular = (cfg & CFG_CIRC_BIT) != 0U;
+    bool mem2mem = (dir == MDRV_DMA_MEM2MEM);
     uint32_t req = (cfg >> CFG_REQ_SHIFT) & CFG_REQ_MASK;
-    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
-    reg_clear_bits32(cr, DMA_SxCR_EN);
     clear_stream_flags(ci, s);
-    reg_write32(mux_reg(ci, s), req);
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, FCR)), fcr_value(mem2mem));
+    reg_write32(mux_reg(ci, s), req & (uint32_t)DMAMUX_CxCR_DMAREQ_ID_Msk);
     reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, PAR)), periph_addr);
     reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, M0AR)), (uint32_t)(uintptr_t)mem);
     reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, NDTR)), count);
-    reg_write32(cr, cr_value(cfg, dir, circular, req));
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)),
+                cr_value(cfg, dir, circular, req));
     nvic_enable_irq(stream_irqn(ci, s));
     ps->words[PS_FLAGS] |= FLAG_STARTED;
-    reg_set_bits32(cr, DMA_SxCR_EN);
+    reg_set_bits32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), DMA_SxCR_EN);
     return MDRV_OK;
 }
 
@@ -314,11 +367,10 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
         return MDRV_OK;
     }
     mask_irq(ci, s);
-    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
     /* RM0433 §15.3.17 / §15.5.5: clear EN and wait until EN reads 0 before
-     * clearing flags (bounded by timeout_ms). */
-    reg_clear_bits32(cr, DMA_SxCR_EN);
-    uint8_t cleared = reg_wait_bits32(cr, DMA_SxCR_EN, 0U, timeout_ms, board_tick_ms);
+     * clearing flags (bounded by timeout_ms). On timeout flags are still
+     * cleared best effort, and the caller must not reuse the channel. */
+    uint8_t cleared = disable_stream_bounded(ci, s, timeout_ms);
     clear_stream_flags(ci, s);
     return (cleared != 0U) ? MDRV_OK : MDRV_ERR_TIMEOUT;
 }
@@ -330,7 +382,7 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
         return false;
     }
     uint32_t shift = stream_shift(s);
-    uint32_t flags = reg_read32(status_reg(ci, s)) >> shift;
+    uint32_t flags = (reg_read32(status_reg(ci, s)) >> shift) & 0x3FU;
     if ((flags & (FLAG_TEIF | FLAG_DMEIF | FLAG_FEIF)) != 0U) {
         mask_irq(ci, s);
         reg_clear_bits32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), DMA_SxCR_EN);
@@ -345,10 +397,14 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
         return false;
     }
     if ((ps->words[PS_CFG] & CFG_CIRC_BIT) != 0U) {
+        /* Circular wrap: hardware reloads NDTR and keeps EN=1; clear TC/HT
+         * and stay active (dma.h circular RX repeats on wrap). */
         clear_stream_flags(ci, s);
         return false;
     }
+    /* Non-circular TC: mask IRQ, make sure EN is clear and clear flags. */
     mask_irq(ci, s);
+    reg_clear_bits32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), DMA_SxCR_EN);
     clear_stream_flags(ci, s);
     *out_status = MDRV_OK;
     return true;

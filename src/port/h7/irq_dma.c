@@ -1,4 +1,4 @@
-/* irq_dma.c — F4 DMA1/DMA2 stream interrupt vectors (RM0383 §11.1 /
+/* irq_dma.c — H7 DMA1/DMA2 stream interrupt vectors (RM0433 §15 DMA /
  * CMSIS IRQn DMA1_Stream0..7 = 11..17, 47; DMA2_Stream0..4 = 56..60,
  * DMA2_Stream5..7 = 68..70).
  *
