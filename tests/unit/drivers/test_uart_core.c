@@ -1432,6 +1432,285 @@ static void test_uart_family_instances(void) {
     MDRV_TEST_ASSERT_EQ_U32(0U, g_cb_calls);
 }
 
+/* Stuck DMA start (EN not cleared before programming) is distinct from a
+ * stuck stop: the DMA handle moves to STUCK and keeps its claim/buffer, the
+ * UART direction stays active with no request line enabled, and the abort
+ * retry reports ABORTED exactly once. Blocking calls never call back. */
+static void test_uart_dma_tx_start_timeout_retains_claim(void) {
+    static mdrv_uart_t u;
+    static mdrv_uart_t other_u;
+    static mdrv_dma_t txd;
+    static mdrv_dma_t rxd;
+    static mdrv_dma_t other_d;
+    static MDRV_DMA_BUFFER uint8_t tx[8];
+    static MDRV_DMA_BUFFER uint8_t rx[8];
+    static mdrv_uart_config_t cfg;
+    static mdrv_dma_config_t tcfg;
+    static mdrv_dma_config_t rcfg;
+    static mdrv_fake_uart_stats_t ust;
+    static mdrv_fake_dma_stats_t dst;
+    tx[0] = 0x71U;
+    tx[1] = 0x72U;
+    tx[2] = 0x73U;
+    tx[3] = 0x74U;
+    (void)memset(rx, 0, sizeof(rx));
+
+    reset_fixture();
+    clear_cb();
+    MDRV_TEST_ASSERT_TRUE(init_dma_pair(first_id(), &txd, &tcfg, &rxd, &rcfg));
+    cfg = cfg_poll();
+    cfg.tx_mode = MDRV_XFER_DMA;
+    cfg.rx_mode = MDRV_XFER_DMA;
+    cfg.tx_dma = &txd;
+    cfg.rx_dma = &rxd;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_init(&u, first_id(), &cfg));
+
+    /* TX DMA start times out (EN did not clear): the DMA handle is STUCK and
+     * the UART TX stays active; DMAT is not enabled for a rejected start. */
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_push_start_status(MDRV_ERR_TIMEOUT));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_uart_write_async(&u, tx, sizeof(tx)));
+    MDRV_TEST_ASSERT_EQ_U32(0U, g_cb_calls);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_is_busy(&txd));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_owners[first_id() - 1U] == &u);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_owners[(uint32_t)tcfg.ctrl][tcfg.channel] == &txd);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_FALSE(ust.tx_dma);
+    MDRV_TEST_ASSERT_FALSE(ust.rx_dma);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)tcfg.ctrl, tcfg.channel, &dst));
+    MDRV_TEST_ASSERT_EQ_U32(1U, dst.start_calls);
+    MDRV_TEST_ASSERT_FALSE(dst.active);
+    MDRV_TEST_ASSERT_FALSE(dst.irq_enabled);
+    /* Claims stay exclusive while stuck: another handle cannot claim the DMA
+     * channel or the UART instance. */
+    static mdrv_dma_config_t ocfg;
+    ocfg = tcfg;
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_BUSY, mdrv_dma_init(&other_d, &ocfg));
+    static mdrv_uart_config_t oucfg;
+    oucfg = cfg;
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_BUSY, mdrv_uart_init(&other_u, first_id(), &oucfg));
+
+    /* Abort retry observes EN=0: one ABORTED, claims released for reuse. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+    MDRV_TEST_ASSERT_EQ_I32((int32_t)MDRV_EVENT_ABORTED, g_cb.last_event);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ABORTED, g_cb.last_status);
+    MDRV_TEST_ASSERT_FALSE(g_cb.last_in_isr);
+    MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&txd));
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_BOTH));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_FALSE(ust.tx_dma);
+    MDRV_TEST_ASSERT_FALSE(ust.rx_dma);
+    /* Repeating the abort on the now-idle direction emits nothing. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+
+    /* The handle is reusable: a fresh TX DMA transfer is accepted on the
+     * same channel and can be aborted with a single ABORTED. */
+    clear_cb();
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_write_async(&u, tx, 2U));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_TRUE(ust.tx_dma);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)tcfg.ctrl, tcfg.channel, &dst));
+    MDRV_TEST_ASSERT_EQ_U32(2U, dst.start_calls);
+    MDRV_TEST_ASSERT_TRUE(dst.active);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_is_busy(&txd));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+    MDRV_TEST_ASSERT_EQ_I32((int32_t)MDRV_EVENT_ABORTED, g_cb.last_event);
+    MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&txd));
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+
+    /* Blocking write with a stuck DMA start returns TIMEOUT, keeps TX busy
+     * and never invokes the user callback, even when later aborted. */
+    clear_cb();
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_push_start_status(MDRV_ERR_TIMEOUT));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_uart_write(&u, tx, 2U, 10U));
+    MDRV_TEST_ASSERT_EQ_U32(0U, g_cb_calls);
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_is_busy(&txd));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_FALSE(ust.tx_dma);
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_EQ_U32(0U, g_cb_calls);
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_BOTH));
+    MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&txd));
+
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_deinit(&u));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&txd));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&rxd));
+}
+
+static void test_uart_dma_rx_start_timeout_retains_claim(void) {
+    static mdrv_uart_t u;
+    static mdrv_dma_t txd;
+    static mdrv_dma_t rxd;
+    static MDRV_DMA_BUFFER uint8_t tx[8];
+    static MDRV_DMA_BUFFER uint8_t rx[8];
+    static mdrv_uart_config_t cfg;
+    static mdrv_dma_config_t tcfg;
+    static mdrv_dma_config_t rcfg;
+    static mdrv_fake_uart_stats_t ust;
+    static mdrv_fake_dma_stats_t dst;
+    (void)memset(rx, 0, sizeof(rx));
+
+    reset_fixture();
+    clear_cb();
+    MDRV_TEST_ASSERT_TRUE(init_dma_pair(first_id(), &txd, &tcfg, &rxd, &rcfg));
+    cfg = cfg_poll();
+    cfg.tx_mode = MDRV_XFER_DMA;
+    cfg.rx_mode = MDRV_XFER_DMA;
+    cfg.tx_dma = &txd;
+    cfg.rx_dma = &rxd;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_init(&u, first_id(), &cfg));
+
+    /* TX DMA is accepted on its route; the RX start then times out. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_write_async(&u, tx, sizeof(tx)));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_TRUE(ust.tx_dma);
+    MDRV_TEST_ASSERT_FALSE(ust.rx_dma);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_push_start_status(MDRV_ERR_TIMEOUT));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_uart_read_async(&u, rx, sizeof(rx)));
+    MDRV_TEST_ASSERT_EQ_U32(0U, g_cb_calls);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_is_busy(&rxd));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_RX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_owners[first_id() - 1U] == &u);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_owners[(uint32_t)tcfg.ctrl][tcfg.channel] == &txd);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_owners[(uint32_t)rcfg.ctrl][rcfg.channel] == &rxd);
+    /* DMAR is not enabled for the rejected RX start; the accepted TX request
+     * on the opposite route is untouched. */
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_TRUE(ust.tx_dma);
+    MDRV_TEST_ASSERT_FALSE(ust.rx_dma);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)rcfg.ctrl, rcfg.channel, &dst));
+    MDRV_TEST_ASSERT_EQ_U32(1U, dst.start_calls);
+    MDRV_TEST_ASSERT_FALSE(dst.active);
+    MDRV_TEST_ASSERT_FALSE(dst.irq_enabled);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)tcfg.ctrl, tcfg.channel, &dst));
+    MDRV_TEST_ASSERT_TRUE(dst.active);
+    MDRV_TEST_ASSERT_TRUE(dst.irq_enabled);
+
+    /* Abort retry on RX emits exactly one ABORTED and leaves TX running. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_RX));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+    MDRV_TEST_ASSERT_EQ_I32((int32_t)MDRV_EVENT_ABORTED, g_cb.last_event);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ABORTED, g_cb.last_status);
+    MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&rxd));
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_RX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_is_busy(&txd));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_TRUE(ust.tx_dma);
+    MDRV_TEST_ASSERT_FALSE(ust.rx_dma);
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_RX));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+
+    /* The opposite TX DMA completes normally once. */
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_trigger_irq((uint32_t)tcfg.ctrl, tcfg.channel,
+                                                    MDRV_FAKE_DMA_EV_TC));
+    MDRV_TEST_ASSERT_EQ_U32(2U, g_cb_calls);
+    MDRV_TEST_ASSERT_EQ_I32((int32_t)MDRV_EVENT_COMPLETE, g_cb.last_event);
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, g_cb.last_status);
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_BOTH));
+
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_deinit(&u));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&txd));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&rxd));
+}
+
+/* Stuck TX DMA start while RX DMA is active, then a stop timeout on the TX
+ * abort retry: the first abort returns TIMEOUT with no callback and keeps TX
+ * claimed; the second retry emits ABORTED exactly once, RX stays active with
+ * its request line, and deinit aborts RX with the second ABORTED. */
+static void test_uart_dma_stuck_start_parallel_stop_timeout(void) {
+    static mdrv_uart_t u;
+    static mdrv_dma_t txd;
+    static mdrv_dma_t rxd;
+    static MDRV_DMA_BUFFER uint8_t tx[8];
+    static MDRV_DMA_BUFFER uint8_t rx[8];
+    static mdrv_uart_config_t cfg;
+    static mdrv_dma_config_t tcfg;
+    static mdrv_dma_config_t rcfg;
+    static mdrv_fake_uart_stats_t ust;
+    static mdrv_fake_dma_stats_t dst;
+
+    reset_fixture();
+    clear_cb();
+    MDRV_TEST_ASSERT_TRUE(init_dma_pair(first_id(), &txd, &tcfg, &rxd, &rcfg));
+    cfg = cfg_poll();
+    cfg.tx_mode = MDRV_XFER_DMA;
+    cfg.rx_mode = MDRV_XFER_DMA;
+    cfg.tx_dma = &txd;
+    cfg.rx_dma = &rxd;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_init(&u, first_id(), &cfg));
+
+    /* RX DMA accepted; TX DMA start times out. DMAT stays off, DMAR stays on. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_read_async(&u, rx, sizeof(rx)));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_push_start_status(MDRV_ERR_TIMEOUT));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_uart_write_async(&u, tx, sizeof(tx)));
+    MDRV_TEST_ASSERT_EQ_U32(0U, g_cb_calls);
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_RX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_is_busy(&txd));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_FALSE(ust.tx_dma);
+    MDRV_TEST_ASSERT_TRUE(ust.rx_dma);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)tcfg.ctrl, tcfg.channel, &dst));
+    MDRV_TEST_ASSERT_EQ_U32(1U, dst.start_calls);
+    MDRV_TEST_ASSERT_FALSE(dst.active);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)rcfg.ctrl, rcfg.channel, &dst));
+    MDRV_TEST_ASSERT_TRUE(dst.active);
+    MDRV_TEST_ASSERT_TRUE(dst.irq_enabled);
+
+    /* Stop also times out on the first TX abort: no callback, still claimed. */
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_push_stop_status(MDRV_ERR_TIMEOUT));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_uart_abort(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_EQ_U32(0U, g_cb_calls);
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_RX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_is_busy(&txd));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_owners[first_id() - 1U] == &u);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_owners[(uint32_t)tcfg.ctrl][tcfg.channel] == &txd);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_owners[(uint32_t)rcfg.ctrl][rcfg.channel] == &rxd);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_FALSE(ust.tx_dma);
+    MDRV_TEST_ASSERT_TRUE(ust.rx_dma);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)rcfg.ctrl, rcfg.channel, &dst));
+    MDRV_TEST_ASSERT_TRUE(dst.active);
+    MDRV_TEST_ASSERT_TRUE(dst.irq_enabled);
+
+    /* Retry observes EN=0: exactly one ABORTED for TX, RX untouched. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+    MDRV_TEST_ASSERT_EQ_I32((int32_t)MDRV_EVENT_ABORTED, g_cb.last_event);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ABORTED, g_cb.last_status);
+    MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&txd));
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_is_busy(&u, MDRV_DIR_RX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_FALSE(ust.tx_dma);
+    MDRV_TEST_ASSERT_TRUE(ust.rx_dma);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)rcfg.ctrl, rcfg.channel, &dst));
+    MDRV_TEST_ASSERT_TRUE(dst.active);
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+
+    /* Deinit aborts the still-active RX once and releases the slot. */
+    clear_cb();
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_deinit(&u));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+    MDRV_TEST_ASSERT_EQ_I32((int32_t)MDRV_EVENT_ABORTED, g_cb.last_event);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ABORTED, g_cb.last_status);
+    MDRV_TEST_ASSERT_FALSE(g_cb.last_in_isr);
+    MDRV_TEST_ASSERT_TRUE(mdrv_uart_owners[first_id() - 1U] == NULL);
+    MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&rxd));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust));
+    MDRV_TEST_ASSERT_FALSE(ust.rx_dma);
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&txd));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&rxd));
+}
+
 int main(void) {
     const mdrv_test_case_t cases[] = {
         {"uart_baud_math_vectors", test_uart_baud_math_vectors},
@@ -1455,6 +1734,10 @@ int main(void) {
          test_uart_dma_staggered_abort_per_direction},
         {"uart_dma_abort_stop_timeout_retry", test_uart_dma_abort_stop_timeout_retry},
         {"uart_dma_deinit_stop_timeout_retry", test_uart_dma_deinit_stop_timeout_retry},
+        {"uart_dma_tx_start_timeout_retains_claim", test_uart_dma_tx_start_timeout_retains_claim},
+        {"uart_dma_rx_start_timeout_retains_claim", test_uart_dma_rx_start_timeout_retains_claim},
+        {"uart_dma_stuck_start_parallel_stop_timeout",
+         test_uart_dma_stuck_start_parallel_stop_timeout},
         {"uart_dma_route_and_width_validation", test_uart_dma_route_and_width_validation},
         {"uart_f4_sparse_id_uart6", test_uart_f4_sparse_id_uart6},
         {"uart_family_instances", test_uart_family_instances},
