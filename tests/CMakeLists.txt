@@ -548,6 +548,69 @@ else()
         "(set MDRV_UART_PORT_INCLUDE_DIR to test against scratch headers)")
 endif()
 
+# Real register-backend tests against the shadow CMSIS bank (no fake ports).
+# Compiles A2-owned src/port/<family>/*.c directly when those sources exist;
+# skipped cleanly pre-integration so the A3 branch stays buildable.
+function(mdrv_add_backend_test target_name family)
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
+    string(TOUPPER "${family}" _fam_up)
+    string(TOLOWER "${family}" _fam_low)
+    if(NOT TARGET "mdrv_shadow_${_fam_low}")
+        message(FATAL_ERROR
+            "mdrv_add_backend_test(${target_name}): mdrv_shadow_${_fam_low} unavailable")
+    endif()
+    set(_backend_includes "")
+    if(IS_DIRECTORY "${MDRV_REPO_ROOT}/src")
+        list(APPEND _backend_includes "${MDRV_REPO_ROOT}/src")
+    endif()
+    mdrv_add_port_test(${target_name} "${_fam_up}"
+        SOURCES ${ARG_SOURCES}
+        LIBS "mdrv_shadow_${_fam_low}" ${ARG_LIBS}
+        INCLUDES ${_backend_includes} ${ARG_INCLUDES}
+        DEFINES ${ARG_DEFINES}
+    )
+endfunction()
+
+set(_mdrv_any_backend_test OFF)
+foreach(_fam IN ITEMS f1 f4 h7)
+    string(TOUPPER "${_fam}" _fam_up)
+    if(_fam STREQUAL "h7")
+        set(_uart_src "uart_v2.c")
+    else()
+        set(_uart_src "uart_v1.c")
+    endif()
+    set(_bsrc "${MDRV_REPO_ROOT}/src/port/${_fam}")
+    set(_all_backend_sources ON)
+    foreach(_f "dma_${_fam}.c" "dma_map_${_fam}.c" "${_uart_src}" "irq_dma.c" "irq_uart.c")
+        if(NOT EXISTS "${_bsrc}/${_f}")
+            set(_all_backend_sources OFF)
+        endif()
+    endforeach()
+    if(_all_backend_sources AND DEFINED _mdrv_resolved_caps_${_fam} AND
+       MDRV_PORT_COMMON_DIR AND MDRV_PUBLIC_INCLUDE_DIR)
+        mdrv_add_backend_test("test_port_backend_${_fam}" "${_fam_up}"
+            SOURCES
+                "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/backends/backend_test_support.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/backends/test_port_backend.c"
+                "${_bsrc}/dma_${_fam}.c"
+                "${_bsrc}/dma_map_${_fam}.c"
+                "${_bsrc}/${_uart_src}"
+                "${_bsrc}/irq_dma.c"
+                "${_bsrc}/irq_uart.c"
+            DEFINES
+                MDRV_DMA_DEFINE_IRQ_HANDLERS=1
+                MDRV_UART_DEFINE_IRQ_HANDLERS=1
+        )
+        set_target_properties("test_port_backend_${_fam}" PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        set(_mdrv_any_backend_test ON)
+    endif()
+endforeach()
+if(NOT _mdrv_any_backend_test)
+    message(STATUS
+        "mdrv tests: real backend shadow tests skipped until src/port/{f1,f4,h7} sources are present")
+endif()
+
 # Register static negative-compile and independent per-family header checks wired to
 # CMake's selected compilers and per-family generated caps include paths.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
