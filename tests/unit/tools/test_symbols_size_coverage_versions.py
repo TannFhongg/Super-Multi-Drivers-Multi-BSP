@@ -330,7 +330,7 @@ def test_check_versions_real_gcc_and_arm_gcc_probes(
         ).stdout.strip()
         assert re.fullmatch(r"\d+\.\d+\.\d+", msys_raw)
         msys_tuple = parse_version_tuple(msys_raw)
-        assert msys_tuple is not None and msys_tuple[0] >= 16
+        assert msys_tuple is not None and msys_tuple[0] >= int(env["HOST_GCC_MIN_MAJOR"])
 
         msys_code, msys_results = check_versions(
             env, mode="local", override_outputs=stubbed_others
