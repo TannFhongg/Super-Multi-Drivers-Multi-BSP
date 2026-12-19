@@ -62,32 +62,45 @@ typedef struct {
 /* Validate cfg ranges for the compiled family without touching registers:
  * ctrl < MDRV_DMA_MAX_CONTROLLERS, channel in range (F1: 1..7; F4/H7: 0..7),
  * request in range (F1: ignored; F4: 0..7; H7: 0..115; 0 = no request),
- * width/priority enumerators valid. Returns MDRV_OK or MDRV_ERR_ARG. */
+ * width/priority enumerators valid. Records nothing; returns MDRV_OK or
+ * MDRV_ERR_ARG only (ARG-only contract). */
 mdrv_status_t mdrv_dma_port_validate(const mdrv_dma_config_t *cfg);
 
-/* Enable the controller bus clock (and reset pulse where the family has one),
- * copy the configuration into *ps and program the static channel selection
- * (F4 CHSEL, H7 DMAMUX1 request, H7 TRBUFF bit 20 for USART/UART request
- * lines per ES0392 2.20.4). Does not enable the channel. The backend may
- * enable the NVIC line here and must tolerate a spurious IRQ before start
- * (mdrv_dma_port_irq_ack() then returns false). Returns MDRV_OK,
- * MDRV_ERR_ARG or MDRV_ERR_UNSUPPORTED. Must not disturb another active
- * owner of the same controller (no controller-wide reset pulse if the
- * controller is already enabled). */
+/* Enable the shared controller bus clock (without resetting/disabling it
+ * while another owner exists), copy the configuration into *ps and program
+ * the static channel selection (F4 CHSEL, H7 DMAMUX1 request, H7 TRBUFF bit
+ * 20 for USART/UART request lines per ES0392 2.20.4). Does not enable the
+ * channel. Before programming, EN is awaited cleared with a short bounded
+ * internal wait; if EN does not clear the function returns
+ * MDRV_ERR_TIMEOUT without programming the channel (the portable core rolls
+ * back only the new owner slot it took). Returns MDRV_OK, MDRV_ERR_ARG,
+ * MDRV_ERR_UNSUPPORTED or MDRV_ERR_TIMEOUT. Must tolerate a spurious IRQ
+ * before start (mdrv_dma_port_irq_ack() then returns false). */
 mdrv_status_t mdrv_dma_port_init(mdrv_dma_port_state_t *ps, const mdrv_dma_config_t *cfg);
 
-/* Disable the channel/NVIC IRQ, clear flags and gate the controller clock off
- * (only when the last claimed channel of that controller is released; the
- * portable core passes the remaining-owner count through
- * mdrv_dma_port_release_clock() below instead). Safe on an uninitialised *ps. */
+/* Disable the channel/NVIC IRQ and clear flags (must not reset or gate the
+ * shared controller clock: another channel on the same controller may still
+ * be owned). Safe on an uninitialised *ps. */
 void mdrv_dma_port_deinit(mdrv_dma_port_state_t *ps);
+
+/* Gate the shared controller bus clock off. Called by the portable core only
+ * when the last owner of controller `ctrl_index` is released by a successful
+ * deinit (or a failed-init rollback of its own claim); never called while
+ * another owner exists. A weak no-op default is provided for host fakes;
+ * register backends provide the strong definition. */
+void mdrv_dma_port_clock_release(uint32_t ctrl_index);
 
 /* Program direction, addresses, count and control bits, enable the NVIC line
  * and set the channel enable bit following the RM sequence (flags cleared
- * while disabled). F4 MEM2MEM on DMA1 returns MDRV_ERR_UNSUPPORTED
+ * while disabled, EN awaited cleared with a short bounded internal wait
+ * before reprogramming). F4 MEM2MEM on DMA1 returns MDRV_ERR_UNSUPPORTED
  * (RM0383 §9.3.6); MEM2MEM with circular returns MDRV_ERR_UNSUPPORTED.
- * Returns MDRV_OK, MDRV_ERR_ARG or MDRV_ERR_UNSUPPORTED; on error the
- * channel stays disabled. */
+ * For F4/H7 FCR direct mode is selected (DMDIS=0, FTH=01) for peripheral
+ * transfers and FIFO mode (DMDIS=1) for MEM2MEM (RM0383 §9.3.6/§9.5.10,
+ * RM0433 §15.3.8/§15.5.10: direct mode is forbidden in MEM2MEM). Returns
+ * MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_UNSUPPORTED or MDRV_ERR_TIMEOUT (EN did
+ * not clear within the bounded wait; the channel was not reprogrammed and
+ * remains active/stuck). */
 mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
                                   const void *mem, uint32_t periph_addr, uint32_t count);
 
