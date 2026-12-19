@@ -17,7 +17,16 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from _mdrv_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, resolve_repo_root, run_cmd
+from _mdrv_common import (
+    BOARD_MATRIX,
+    CROSS_DEBUG_PRESETS,
+    EXIT_ERROR,
+    EXIT_FAIL,
+    EXIT_OK,
+    resolve_preset_binary_dir,
+    resolve_repo_root,
+    run_cmd,
+)
 
 _NO_TESTS_RE = re.compile(r"No tests were found", re.IGNORECASE)
 _CACHE_HOME_RE = re.compile(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$", re.MULTILINE)
@@ -32,6 +41,8 @@ class GateStep:
     cmd: tuple[str, ...]
     fast: bool
     requires_skeleton: bool = False
+    skip_reason: str | None = None
+    configure_preset: str | None = None
 
 
 @dataclass(frozen=True)
@@ -42,7 +53,7 @@ class StepResult:
     gate: str
     exit_code: int
     duration_s: float
-    status: str  # "pass" | "fail" | "error" | "skipped_no_skeleton"
+    status: str  # "pass" | "fail" | "error" | "skipped_no_skeleton" | "skipped_unconfigured"
 
 
 def _skeleton_present(root: Path) -> bool:
@@ -53,23 +64,25 @@ def _skeleton_present(root: Path) -> bool:
     )
 
 
-def _resolve_preset_binary_dir(root: Path, preset_name: str) -> Path:
-    """Resolve `binaryDir` from CMakePresets.json, defaulting to `build/<preset>`."""
-    presets_file = root / "CMakePresets.json"
-    if presets_file.is_file():
-        try:
-            data = json.loads(presets_file.read_text(encoding="utf-8"))
-            for item in data.get("configurePresets", []):
-                if isinstance(item, dict) and item.get("name") == preset_name:
-                    raw_bdir = str(item.get("binaryDir", "")).strip()
-                    if raw_bdir:
-                        expanded = raw_bdir.replace("${sourceDir}", str(root)).replace(
-                            "${presetName}", preset_name
-                        )
-                        return Path(expanded)
-        except (json.JSONDecodeError, OSError):
-            pass
-    return root / "build" / preset_name
+def _discover_generated_family_dirs(root: Path) -> dict[str, Path] | None:
+    """Return `{f1, f4, h7}` generated caps dirs if already present in host/cross builds."""
+    host_dir = resolve_preset_binary_dir(root, "host-test")
+    cross_by_fam = {
+        "f1": resolve_preset_binary_dir(root, "bluepill-debug"),
+        "f4": resolve_preset_binary_dir(root, "blackpill-debug"),
+        "h7": resolve_preset_binary_dir(root, "h743-debug"),
+    }
+    found: dict[str, Path] = {}
+    for fam in ("f1", "f4", "h7"):
+        candidates = (
+            host_dir / "generated" / fam / "include",
+            cross_by_fam[fam] / "generated" / fam / "include",
+        )
+        matched = next((cand for cand in candidates if (cand / "mdrv" / "caps.h").is_file()), None)
+        if matched is None:
+            return None
+        found[fam] = matched
+    return found
 
 
 def _validate_cmake_cache_not_stale(root: Path, build_dir: Path) -> str | None:
@@ -173,8 +186,12 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
     ]
 
     if preset == "p0-tooling":
+        gen_dirs = _discover_generated_family_dirs(root) if has_skeleton else None
         neg_cmd: list[str] = [py, str(root / "tools" / "check_negative_compile.py")]
-        if not has_skeleton:
+        if gen_dirs is not None:
+            for fam in ("f1", "f4", "h7"):
+                neg_cmd.extend(["--family-include", f"{fam}={gen_dirs[fam]}"])
+        else:
             neg_cmd.append("--pre-skeleton")
         steps.append(
             GateStep(
@@ -184,58 +201,108 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
                 fast=True,
             )
         )
-        steps.append(
-            GateStep(
-                "headers",
-                "G3",
-                (py, str(root / "tools" / "check_headers.py"), "--include-dir", "include"),
-                fast=False,
-                requires_skeleton=True,
+        if not has_skeleton:
+            steps.append(
+                GateStep(
+                    "headers",
+                    "G3",
+                    (py, str(root / "tools" / "check_headers.py"), "--include-dir", "include"),
+                    fast=False,
+                    requires_skeleton=True,
+                )
             )
-        )
+        elif gen_dirs is not None:
+            for fam in ("f1", "f4", "h7"):
+                steps.append(
+                    GateStep(
+                        f"headers-{fam}",
+                        "G3",
+                        (
+                            py,
+                            str(root / "tools" / "check_headers.py"),
+                            "--include-dir",
+                            "include",
+                            "-I",
+                            str(gen_dirs[fam]),
+                            "-D",
+                            f"MDRV_FAMILY_{fam.upper()}=1",
+                        ),
+                        fast=False,
+                    )
+                )
+        else:
+            steps.append(
+                GateStep(
+                    "headers",
+                    "G3",
+                    (py, str(root / "tools" / "check_headers.py"), "--include-dir", "include"),
+                    fast=False,
+                    skip_reason=(
+                        "generated per-family caps.h not found (configure --preset host-test)"
+                    ),
+                )
+            )
     else:
-        # Integrated host-test and ci presets run CMake configure + build FIRST so
-        # generated per-family caps.h files exist, then CTest runs configured
-        # static_negative_compile and static_public_headers using CMake's compilers.
+        # Integrated host-test, static-analysis, and ci presets run CMake configure
+        # FIRST so generated per-family caps.h and compile_commands.json exist.
+        host_ctest_cmd = [
+            "ctest",
+            "--preset",
+            "host-test",
+            "--output-on-failure",
+            "--no-tests=error",
+        ]
+        if preset == "static-analysis":
+            host_ctest_cmd.extend(["-R", r"^static_(negative_compile|public_headers_(f1|f4|h7))$"])
         steps.extend(
             [
                 GateStep(
                     "cmake-host-configure",
                     "G1",
                     ("cmake", "--preset", "host-test"),
-                    fast=(preset == "host-test"),
+                    fast=preset in {"host-test", "static-analysis"},
+                    configure_preset="host-test",
                 ),
                 GateStep(
                     "cmake-host-build",
                     "G1",
                     ("cmake", "--build", "--preset", "host-test"),
-                    fast=(preset == "host-test"),
+                    fast=preset in {"host-test", "static-analysis"},
                 ),
                 GateStep(
                     "ctest-host",
                     "G4",
-                    (
-                        "ctest",
-                        "--preset",
-                        "host-test",
-                        "--output-on-failure",
-                        "--no-tests=error",
-                    ),
-                    fast=(preset == "host-test"),
+                    tuple(host_ctest_cmd),
+                    fast=preset in {"host-test", "static-analysis"},
                 ),
             ]
         )
 
+    if preset == "static-analysis":
+        for p_name in CROSS_DEBUG_PRESETS:
+            steps.append(
+                GateStep(
+                    f"cmake-build-{p_name}",
+                    "G1",
+                    ("cmake", "--preset", p_name),
+                    fast=True,
+                    configure_preset=p_name,
+                )
+            )
+        steps.append(_build_analyzed_files_step(root, fast=True))
+
     if preset == "ci":
-        for b in ("bluepill", "blackpill", "h743"):
+        for board, fam in BOARD_MATRIX:
             for cfg in ("debug", "release"):
-                p_name = f"{b}-{cfg}"
+                p_name = f"{board}-{cfg}"
+                bdir = resolve_preset_binary_dir(root, p_name)
                 steps.append(
                     GateStep(
                         f"cmake-build-{p_name}",
                         "G1",
                         ("cmake", "--preset", p_name),
                         fast=False,
+                        configure_preset=p_name,
                     )
                 )
                 steps.append(
@@ -246,8 +313,51 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
                         fast=False,
                     )
                 )
+                steps.append(
+                    GateStep(
+                        f"check-symbols-{p_name}",
+                        "G3",
+                        (
+                            py,
+                            str(root / "tools" / "check_symbols.py"),
+                            "--build-dir",
+                            str(bdir),
+                            "--family",
+                            fam,
+                            "--allow-startup-exit",
+                        ),
+                        fast=False,
+                    )
+                )
+                steps.append(
+                    GateStep(
+                        f"size-report-{p_name}",
+                        "G3",
+                        (
+                            py,
+                            str(root / "tools" / "size_report.py"),
+                            "--build-dir",
+                            str(bdir),
+                            "--board",
+                            board,
+                            "--build-type",
+                            cfg,
+                        ),
+                        fast=False,
+                    )
+                )
+        steps.append(_build_analyzed_files_step(root, fast=False))
 
     return steps
+
+
+def _build_analyzed_files_step(root: Path, fast: bool) -> GateStep:
+    py = sys.executable
+    cmd: list[str] = [py, str(root / "tools" / "check_analyzed_files.py")]
+    for p_name in ("host-test", *CROSS_DEBUG_PRESETS):
+        db = resolve_preset_binary_dir(root, p_name) / "compile_commands.json"
+        cmd.extend(["--compile-db", str(db)])
+    return GateStep("analyzed-files", "G3", tuple(cmd), fast=fast)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -258,7 +368,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
     parser.add_argument(
         "--preset",
-        choices=("p0-tooling", "host-test", "ci"),
+        choices=("p0-tooling", "host-test", "static-analysis", "ci"),
         default="p0-tooling",
         help="Gate scope preset",
     )
@@ -282,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
 
     has_skeleton = _skeleton_present(root)
-    if args.preset in ("host-test", "ci") and not has_skeleton:
+    if args.preset in ("host-test", "static-analysis", "ci") and not has_skeleton:
         msg = (
             f"error: preset '{args.preset}' requires root CMakeLists.txt, "
             "CMakePresets.json, and include/mdrv/ (not present yet; "
@@ -307,13 +417,17 @@ def main(argv: list[str] | None = None) -> int:
 
     results: list[StepResult] = []
     overall_rc = EXIT_OK
-    host_build_dir = _resolve_preset_binary_dir(root, "host-test")
 
     for step in steps:
         if step.requires_skeleton and not has_skeleton:
             results.append(StepResult(step.name, step.gate, 0, 0.0, "skipped_no_skeleton"))
             if not args.json:
                 print(f"[SKIP] {step.gate} {step.name}: awaiting A1 CMake/include skeleton")
+            continue
+        if step.skip_reason is not None:
+            results.append(StepResult(step.name, step.gate, 0, 0.0, "skipped_unconfigured"))
+            if not args.json:
+                print(f"[SKIP] {step.gate} {step.name}: {step.skip_reason}")
             continue
 
         t0 = time.monotonic()
@@ -326,8 +440,9 @@ def main(argv: list[str] | None = None) -> int:
             out = str(exc)
         dt = round(time.monotonic() - t0, 3)
 
-        if rc == 0 and step.name == "cmake-host-configure":
-            stale_err = _validate_cmake_cache_not_stale(root, host_build_dir)
+        if rc == 0 and step.configure_preset is not None:
+            bdir = resolve_preset_binary_dir(root, step.configure_preset)
+            stale_err = _validate_cmake_cache_not_stale(root, bdir)
             if stale_err is not None:
                 rc = EXIT_ERROR
                 out = f"{out}\n{stale_err}".strip()

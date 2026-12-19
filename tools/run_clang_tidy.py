@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from _mdrv_common import (
@@ -26,37 +27,55 @@ from _mdrv_common import (
 )
 
 
+def select_target_files_multi(
+    compile_dbs: Sequence[Path],
+    root: Path,
+    include_tests: bool = False,
+) -> list[tuple[Path, Path]]:
+    """Return sorted `(build_dir, source_path)` pairs across compile DBs."""
+    seen: dict[str, tuple[Path, Path]] = {}
+    for compile_db_path in compile_dbs:
+        entries = json.loads(compile_db_path.read_text(encoding="utf-8"))
+        if not isinstance(entries, list):
+            raise TypeError(f"Expected JSON list in {compile_db_path}")
+
+        build_dir = compile_db_path.resolve().parent
+        for entry in entries:
+            if not isinstance(entry, dict) or "file" not in entry:
+                continue
+            raw = Path(str(entry["file"]))
+            if not raw.is_absolute() and "directory" in entry:
+                raw = Path(str(entry["directory"])) / raw
+            resolved = raw.resolve()
+            rel = to_posix_rel(resolved, root)
+            if not rel.endswith((".c", ".cpp")):
+                continue
+            if rel.startswith("third_party/"):
+                continue
+            if not include_tests and rel.startswith("tests/"):
+                continue
+            if not rel.startswith(("src/", "boards/", "include/", "examples/", "tests/")):
+                continue
+            key = rel.lower() if os.name == "nt" else rel
+            if key not in seen and resolved.is_file():
+                seen[key] = (build_dir, resolved)
+    return sorted(seen.values(), key=lambda pair: pair[1].as_posix())
+
+
 def select_target_files(
     compile_db_path: Path,
     root: Path,
     include_tests: bool = False,
 ) -> list[Path]:
     """Return sorted list of project C files from `compile_commands.json`."""
-    entries = json.loads(compile_db_path.read_text(encoding="utf-8"))
-    if not isinstance(entries, list):
-        raise ValueError(f"Expected JSON list in {compile_db_path}")
-
-    seen: dict[str, Path] = {}
-    for entry in entries:
-        if not isinstance(entry, dict) or "file" not in entry:
-            continue
-        raw = Path(str(entry["file"]))
-        if not raw.is_absolute() and "directory" in entry:
-            raw = Path(str(entry["directory"])) / raw
-        resolved = raw.resolve()
-        rel = to_posix_rel(resolved, root)
-        if not rel.endswith((".c", ".cpp")):
-            continue
-        if rel.startswith("third_party/"):
-            continue
-        if not include_tests and rel.startswith("tests/"):
-            continue
-        if not rel.startswith(("src/", "boards/", "include/", "examples/", "tests/")):
-            continue
-        key = rel.lower() if os.name == "nt" else rel
-        if key not in seen and resolved.is_file():
-            seen[key] = resolved
-    return sorted(seen.values(), key=lambda p: p.as_posix())
+    return [
+        src
+        for _, src in select_target_files_multi(
+            [compile_db_path],
+            root,
+            include_tests=include_tests,
+        )
+    ]
 
 
 def _run_single_file(
@@ -86,9 +105,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
     parser.add_argument(
         "--compile-db",
+        action="append",
         type=Path,
         required=True,
-        help="Path to compile_commands.json",
+        help="Path(s) to compile_commands.json",
     )
     parser.add_argument("--clang-tidy", default="clang-tidy", help="clang-tidy executable")
     parser.add_argument(
@@ -107,9 +127,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = resolve_repo_root(args.root)
-    if not args.compile_db.is_file():
-        print(f"error: compile DB not found: {args.compile_db}", file=sys.stderr)
-        return EXIT_ERROR
+    for db_path in args.compile_db:
+        if not db_path.is_file():
+            print(f"error: compile DB not found: {db_path}", file=sys.stderr)
+            return EXIT_ERROR
 
     tidy_bin = shutil.which(args.clang_tidy) or (
         args.clang_tidy if Path(args.clang_tidy).is_file() else None
@@ -119,16 +140,19 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ERROR
 
     try:
-        files = select_target_files(args.compile_db, root, include_tests=args.include_tests)
-    except (ValueError, json.JSONDecodeError) as exc:
+        targets = select_target_files_multi(
+            args.compile_db,
+            root,
+            include_tests=args.include_tests,
+        )
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
         print(f"error: invalid compile DB: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
-    if not files:
+    if not targets:
         print("error: no project source files found in compile DB", file=sys.stderr)
         return EXIT_ERROR
 
-    build_dir = args.compile_db.resolve().parent
     failed = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         futures = [
@@ -140,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.warnings_as_errors,
                 args.export_fixes_dir,
             )
-            for src in files
+            for build_dir, src in targets
         ]
         for fut in concurrent.futures.as_completed(futures):
             src, rc, output = fut.result()

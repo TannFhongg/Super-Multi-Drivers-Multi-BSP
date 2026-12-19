@@ -9,6 +9,7 @@ import argparse
 import json
 import re
 import shutil
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -215,7 +216,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Audit static libraries and ELF binaries for forbidden/cross-family symbols."
     )
-    parser.add_argument("artifacts", nargs="+", type=Path, help="Paths to .a or .elf files")
+    parser.add_argument("artifacts", nargs="*", type=Path, help="Paths to .a or .elf files")
+    parser.add_argument(
+        "--build-dir",
+        type=Path,
+        default=None,
+        help="Scan a CMake build directory recursively for .a and .elf artifacts",
+    )
     parser.add_argument("--nm", default=None, help="Path to nm / arm-none-eabi-nm")
     parser.add_argument(
         "--family",
@@ -231,8 +238,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
 
+    artifacts: list[Path] = list(args.artifacts)
+    if args.build_dir is not None:
+        if not args.build_dir.is_dir():
+            print(f"error: build directory not found: {args.build_dir}", file=sys.stderr)
+            return EXIT_ERROR
+        discovered = sorted(
+            (
+                p
+                for p in args.build_dir.rglob("*")
+                if p.is_file() and p.suffix.lower() in {".a", ".elf"}
+            ),
+            key=lambda p: p.as_posix(),
+        )
+        artifacts.extend(discovered)
+
     code, violations = check_symbols(
-        artifacts=args.artifacts,
+        artifacts=artifacts,
         nm_bin=args.nm,
         family=args.family,
         allow_startup_exit=args.allow_startup_exit,
@@ -248,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
         for v in violations:
             print(f"{v.artifact}: {v.rule}: {v.detail}")
         if code == EXIT_OK:
-            print(f"check_symbols: OK ({len(args.artifacts)} artifact(s) clean)")
+            print(f"check_symbols: OK ({len(artifacts)} artifact(s) clean)")
     return code
 
 

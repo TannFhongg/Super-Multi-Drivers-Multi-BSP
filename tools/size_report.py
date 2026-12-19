@@ -149,8 +149,9 @@ def generate_size_report(
         )
 
     boards_cfg = baseline.get("boards", {})
-    if isinstance(boards_cfg, dict) and board and board in boards_cfg:
-        b_cfg = boards_cfg[board]
+    board_key = {"h743vit6": "h743"}.get(board or "", board or "")
+    if isinstance(boards_cfg, dict) and board_key and board_key in boards_cfg:
+        b_cfg = boards_cfg[board_key]
         if isinstance(b_cfg, dict):
             flash_budget = int(b_cfg.get("flash_budget_bytes", 0))
             ram_budget = int(b_cfg.get("ram_budget_bytes", 0))
@@ -158,11 +159,11 @@ def generate_size_report(
                 if flash_budget and elf.flash_bytes > flash_budget:
                     violations.append(
                         f"{elf.name} FLASH {elf.flash_bytes}B exceeds "
-                        f"{board} budget {flash_budget}B"
+                        f"{board_key} budget {flash_budget}B"
                     )
                 if ram_budget and elf.ram_bytes > ram_budget:
                     violations.append(
-                        f"{elf.name} RAM {elf.ram_bytes}B exceeds {board} budget {ram_budget}B"
+                        f"{elf.name} RAM {elf.ram_bytes}B exceeds {board_key} budget {ram_budget}B"
                     )
 
     md_lines = [

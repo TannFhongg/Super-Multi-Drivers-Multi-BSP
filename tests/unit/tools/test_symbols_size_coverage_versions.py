@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from _mdrv_common import parse_env_file
 from check_symbols import audit_nm_output, check_symbols
+from check_symbols import main as symbols_main
 from check_tool_versions import check_versions
 from coverage_check import evaluate_coverage, summarize_gcovr
 from size_report import generate_size_report, parse_size_berkeley, parse_su_files
@@ -62,6 +63,21 @@ def test_arm_nm_integration_when_available(tmp_path: Path) -> None:
     assert code_bad == 1
     assert any(v.symbol == "malloc" for v in v_bad)
 
+    # --build-dir discovers .a/.elf artifacts recursively and fails on empty dir
+    empty_bdir = tmp_path / "empty_build"
+    empty_bdir.mkdir()
+    assert symbols_main(["--build-dir", str(empty_bdir), "--nm", arm_nm]) == 2
+
+    art_bdir = tmp_path / "art_build"
+    art_bdir.mkdir()
+    lib_a = art_bdir / "libmdrv.a"
+    arm_ar = shutil.which("arm-none-eabi-ar")
+    if arm_ar:
+        subprocess.run([arm_ar, "rcs", str(lib_a), str(clean_o)], check=True)
+        assert (
+            symbols_main(["--build-dir", str(art_bdir), "--nm", arm_nm, "--family", "f1"]) == 0
+        )
+
 
 def test_size_report_parses_berkeley_and_su(fake_repo: Path) -> None:
     elves = parse_size_berkeley(
@@ -89,6 +105,27 @@ def test_size_report_parses_berkeley_and_su(fake_repo: Path) -> None:
     (bdir / "bad.c.su").write_text("src/uart/bad.c:3:5:bad\t32\tdynamic\n", encoding="utf-8")
     code_fail, _, _ = generate_size_report(fake_repo, bdir, board="bluepill", build_type="Debug")
     assert code_fail == 1
+
+    # h743vit6 alias resolves to h743 budget in ci/size-baseline.json
+    (fake_repo / "ci" / "size-baseline.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "boards": {"h743": {"flash_budget_bytes": 1000, "ram_budget_bytes": 500}},
+            }
+        ),
+        "utf-8",
+    )
+    h7_dir = fake_repo / "build-h7"
+    h7_dir.mkdir()
+    code_h7, _, _ = generate_size_report(
+        fake_repo,
+        h7_dir,
+        board="h743vit6",
+        build_type="Release",
+        enforce_budget=True,
+    )
+    assert code_h7 == 0
 
 
 def test_coverage_check_floor_and_ratchet(fake_repo: Path) -> None:

@@ -5,6 +5,7 @@ Owned by Agent 3 (Quality). Uses Python 3.11+ standard library only.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -15,6 +16,13 @@ from pathlib import Path
 EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_ERROR = 2
+
+CROSS_DEBUG_PRESETS: tuple[str, ...] = ("bluepill-debug", "blackpill-debug", "h743-debug")
+BOARD_MATRIX: tuple[tuple[str, str], ...] = (
+    ("bluepill", "f1"),
+    ("blackpill", "f4"),
+    ("h743", "h7"),
+)
 
 _IGNORED_DIRS = frozenset(
     {
@@ -58,6 +66,53 @@ def resolve_repo_root(root_arg: str | Path | None = None) -> Path:
     if root_arg is not None:
         return Path(root_arg).resolve()
     return Path(__file__).resolve().parent.parent
+
+
+def _find_preset_binary_dir(
+    presets_by_name: dict[str, dict[str, object]],
+    preset_name: str,
+    seen: set[str],
+) -> str:
+    if preset_name in seen or preset_name not in presets_by_name:
+        return ""
+    seen.add(preset_name)
+    entry = presets_by_name[preset_name]
+    raw_bdir = entry.get("binaryDir")
+    if isinstance(raw_bdir, str) and raw_bdir.strip():
+        return raw_bdir.strip()
+    inherits = entry.get("inherits")
+    parents: list[str] = []
+    if isinstance(inherits, str):
+        parents = [inherits]
+    elif isinstance(inherits, list):
+        parents = [str(item) for item in inherits if isinstance(item, str)]
+    for parent in parents:
+        resolved = _find_preset_binary_dir(presets_by_name, parent, seen)
+        if resolved:
+            return resolved
+    return ""
+
+
+def resolve_preset_binary_dir(root: Path, preset_name: str) -> Path:
+    """Resolve `binaryDir` from CMakePresets.json (walking `inherits`), else `build/<preset>`."""
+    presets_file = root / "CMakePresets.json"
+    if presets_file.is_file():
+        try:
+            data = json.loads(presets_file.read_text(encoding="utf-8"))
+            by_name = {
+                str(item["name"]): item
+                for item in data.get("configurePresets", [])
+                if isinstance(item, dict) and "name" in item
+            }
+            raw_bdir = _find_preset_binary_dir(by_name, preset_name, set())
+            if raw_bdir:
+                expanded = raw_bdir.replace("${sourceDir}", str(root)).replace(
+                    "${presetName}", preset_name
+                )
+                return Path(expanded)
+        except (json.JSONDecodeError, OSError):
+            pass
+    return root / "build" / preset_name
 
 
 def to_posix_rel(path: Path, root: Path) -> str:
