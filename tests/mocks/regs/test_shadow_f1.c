@@ -155,12 +155,19 @@ static void test_f1_dma_ifcr_en_delay_step_and_erratum(void) {
     MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1->ISR) & 0xFUL);
     MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_shadow_f1_cgif_while_active_count(0U));
 
-    /* Delayed EN clear on channel 1 */
+    /* Delayed EN clear on channel 1: repeated clear must not restart countdown */
     mdrv_shadow_f1_dma_set_en_clear_delay(0U, 2U);
     reg_clear_bits32(&DMA1_Channel1->CCR, DMA_CCR_EN_Msk);
     MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Channel1->CCR) & DMA_CCR_EN_Msk) != 0U);
+    reg_write32(&DMA1_Channel1->CCR, DMA_CCR_MINC_Msk);
     MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Channel1->CCR) & DMA_CCR_EN_Msk) != 0U);
     MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Channel1->CCR) & DMA_CCR_EN_Msk);
+
+    /* Reconfiguring CCR with EN=0 while disabled must keep EN=0 and allow CNDTR write */
+    reg_write32(&DMA1_Channel1->CCR, DMA_CCR_MEM2MEM_Msk | DMA_CCR_MINC_Msk);
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Channel1->CCR) & DMA_CCR_EN_Msk);
+    reg_write32(&DMA1_Channel1->CNDTR, 5U);
+    MDRV_TEST_ASSERT_EQ_U32(5U, reg_read32(&DMA1_Channel1->CNDTR));
 
     /* USART1 TX (ch4 -> idx 3) loopback to RX (ch5 -> idx 4) + error injection */
     mdrv_shadow_f1_uart_set_loopback(0U, true);

@@ -111,13 +111,21 @@ static void test_f4_uart_dma_loopback_and_en_clear_delay(void) {
     MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA2_Stream2->CR) & DMA_SxCR_EN_Msk);
     MDRV_TEST_ASSERT_MEM_EQ(tx_buf, rx_buf, sizeof(tx_buf));
 
-    /* Verify delayed EN clear on an active stream + error injection */
+    /* Verify delayed EN clear on an active stream + non-restart + disabled config write */
     reg_write32(&DMA2_Stream2->NDTR, (uint32_t)sizeof(rx_buf));
     reg_set_bits32(&DMA2_Stream2->CR, DMA_SxCR_EN_Msk);
-    mdrv_shadow_f4_dma_set_en_clear_delay(1U, 2U, 1U);
+    mdrv_shadow_f4_dma_set_en_clear_delay(1U, 2U, 2U);
     reg_clear_bits32(&DMA2_Stream2->CR, DMA_SxCR_EN_Msk);
     MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA2_Stream2->CR) & DMA_SxCR_EN_Msk) != 0U);
+    reg_write32(&DMA2_Stream2->CR, 4U << DMA_SxCR_CHSEL_Pos);
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA2_Stream2->CR) & DMA_SxCR_EN_Msk) != 0U);
     MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA2_Stream2->CR) & DMA_SxCR_EN_Msk);
+
+    /* Reconfiguring CR with EN=0 while already disabled must not set EN or block NDTR */
+    reg_write32(&DMA2_Stream2->CR, 4U << DMA_SxCR_CHSEL_Pos);
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA2_Stream2->CR) & DMA_SxCR_EN_Msk);
+    reg_write32(&DMA2_Stream2->NDTR, 5U);
+    MDRV_TEST_ASSERT_EQ_U32(5U, reg_read32(&DMA2_Stream2->NDTR));
 
     MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f4_dma_inject_error(1U, 2U, (1U << 3U)));
     MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA2->LISR) & (1U << DMA_LISR_TEIF2_Pos)) != 0U);

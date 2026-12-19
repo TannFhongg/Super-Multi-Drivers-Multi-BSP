@@ -241,6 +241,19 @@ static void test_h7_dma_programmed_ndtr_partial_rearm_and_circular(void) {
     MDRV_TEST_ASSERT_TRUE(mdrv_shadow_h7_dma_step(0U, 0U, 6U));
     MDRV_TEST_ASSERT_EQ_U32(2U, reg_read32(&DMA1_Stream0->NDTR));
     MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Stream0->CR) & DMA_SxCR_EN_Msk) != 0U);
+
+    /* Delayed EN clear: repeated clear must not restart countdown; disabled CR write stays 0 */
+    mdrv_shadow_h7_dma_set_en_clear_delay(0U, 0U, 2U);
+    reg_clear_bits32(&DMA1_Stream0->CR, DMA_SxCR_EN_Msk);
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Stream0->CR) & DMA_SxCR_EN_Msk) != 0U);
+    reg_write32(&DMA1_Stream0->CR, DMA_SxCR_TRBUFF_Msk);
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Stream0->CR) & DMA_SxCR_EN_Msk) != 0U);
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Stream0->CR) & DMA_SxCR_EN_Msk);
+
+    reg_write32(&DMA1_Stream0->CR, DMA_SxCR_TRBUFF_Msk | (1U << DMA_SxCR_DIR_Pos));
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Stream0->CR) & DMA_SxCR_EN_Msk);
+    reg_write32(&DMA1_Stream0->NDTR, 5U);
+    MDRV_TEST_ASSERT_EQ_U32(5U, reg_read32(&DMA1_Stream0->NDTR));
 }
 
 int main(void) {

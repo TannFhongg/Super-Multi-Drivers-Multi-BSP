@@ -296,7 +296,11 @@ static void f1_write_hook(volatile uint32_t *addr, uint32_t new_val, void *ctx) 
                 ctl->en_clear_pending = false;
                 ctl->en_clear_polls_left = 0U;
                 b->en_active = true;
-            } else if (ctl->en_clear_delay_polls > 0U) {
+            } else if (ctl->en_clear_pending) {
+                /* Disable already pending: keep EN=1 and do not restart countdown. */
+                ch->CCR = new_val | DMA_CCR_EN_Msk;
+            } else if (b->en_active && (ctl->en_clear_delay_polls > 0U)) {
+                /* Only an active -> disabled transition starts delayed EN clear. */
                 ctl->en_clear_pending = true;
                 ctl->en_clear_polls_left = ctl->en_clear_delay_polls;
                 ch->CCR = new_val | DMA_CCR_EN_Msk;
