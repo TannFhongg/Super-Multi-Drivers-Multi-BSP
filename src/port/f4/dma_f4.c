@@ -1,4 +1,4 @@
-/* dma_f4.c Ã¢ÂÂ DMA1/DMA2 stream backend for STM32F411 (8 streams x CHSEL).
+/* dma_f4.c - DMA1/DMA2 stream backend for STM32F411 (8 streams x CHSEL).
  *
  * Register accesses go through src/port/common/reg.h with offsets from the
  * CMSIS DMA_TypeDef / DMA_Stream_TypeDef layout (identical layout on H7, but
@@ -6,8 +6,9 @@
  *  - RM0383 Rev 4 §9.3.3 (CHSEL stream/channel selection), §9.3.5 (stream
  *    configuration), §9.3.6 (memory-to-memory: DMA2 only; FIFO mode only),
  *    §9.3.12 (FIFO: direct mode vs FIFO mode, 4-word FIFO), §9.3.17
- *    (peripheral/memory increment, MINC/PINC), §9.5 (registers: LISR/HISR,
- *    LIFCR/HIFCR, SxCR, SxNDTR, SxPAR, SxM0AR, SxFCR).
+ *    (peripheral/memory increment, MINC/PINC; stream disabled before
+ *    reprogramming), §9.5 (registers: LISR/HISR, LIFCR/HIFCR, SxCR, SxNDTR,
+ *    SxPAR, SxM0AR, SxFCR).
  *  - ES0287 Rev 6 §2.2.11: DMA2 AHB/APB2 concurrent corruption affects
  *    QUADSPI/FSMC/GPIO-as-destination only; USART/SPI/I2C and SRAM transfers
  *    are unaffected (no driver change).
@@ -24,6 +25,12 @@
 #include "port/common/reg.h"
 #include "port/common/rcc_periph.h"
 
+/* Contract hook declared by the A2 port contract snapshot: the portable core
+ * calls the strong definition when the last owner of controller `ctrl_index`
+ * is released. The shared dma_port.h update is owned by the split follow-up;
+ * declared here so this backend builds with -Wmissing-prototypes. */
+void mdrv_dma_port_clock_release(uint32_t ctrl_index);
+
 _Static_assert(offsetof(DMA_Stream_TypeDef, CR) == 0x00U, "DMA_SxCR offset");
 _Static_assert(offsetof(DMA_Stream_TypeDef, NDTR) == 0x04U, "DMA_SxNDTR offset");
 _Static_assert(offsetof(DMA_Stream_TypeDef, PAR) == 0x08U, "DMA_SxPAR offset");
@@ -35,16 +42,30 @@ _Static_assert(offsetof(DMA_TypeDef, LIFCR) == 0x08U, "DMA_LIFCR offset");
 _Static_assert(offsetof(DMA_TypeDef, HIFCR) == 0x0CU, "DMA_HIFCR offset");
 
 enum { PS_MAGIC = 0, PS_CTRL, PS_STREAM, PS_CFG, PS_FLAGS, PS_WORDS_USED };
+_Static_assert(PS_WORDS_USED <= MDRV_DMA_PORT_STATE_WORDS, "DMA port state too small");
 
 #define PS_MAGIC_VALUE 0x4634444DU /* "F4DM" */
-#define CFG_CIRC_BIT (1UL << 0U)
+#define CFG_CIRC_BIT (1U << 0U)
 #define CFG_WIDTH_SHIFT 1U
 #define CFG_PRIO_SHIFT 3U
 #define CFG_CHSEL_SHIFT 5U
-#define CFG_WIDTH_MASK 0x3UL
-#define CFG_PRIO_MASK 0x3UL
-#define CFG_CHSEL_MASK 0x7UL
-#define FLAG_STARTED (1UL << 0U)
+#define CFG_WIDTH_MASK 0x3U
+#define CFG_PRIO_MASK 0x3U
+#define CFG_CHSEL_MASK 0x7U
+#define FLAG_STARTED (1U << 0U)
+/* A terminal event was detected in ISR context but EN had not cleared yet.
+ * The stream is masked and contained; the terminal status is delivered on a
+ * later irq_ack() call once EN reads 0 (never before: hardware may still
+ * access the borrowed buffer). */
+#define FLAG_PENDING_TC (1U << 1U)
+#define FLAG_PENDING_ERR (1U << 2U)
+#define FLAG_PENDING_MASK (FLAG_PENDING_TC | FLAG_PENDING_ERR)
+
+/* Short bounded internal wait for EN=0 before init/start reprogramming. */
+#define DMA_EN_CLEAR_TIMEOUT_MS 10U
+/* Hard poll cap so a frozen tick hook (SysTick not started yet, or a host
+ * fake without auto-step) can never turn the internal wait into a hang. */
+#define DMA_EN_WAIT_POLL_LIMIT 10000UL
 
 /* Per-stream flag positions within LISR/HISR and LIFCR/HIFCR (RM0383 §9.5.1-4):
  * streams 0..3 in LISR/LIFCR at shifts 0, 6, 16, 22; streams 4..7 in
@@ -62,11 +83,11 @@ static uint32_t stream_shift(uint32_t s) {
     }
 }
 
-#define FLAG_FEIF  (1UL << 0U)
-#define FLAG_DMEIF (1UL << 2U)
-#define FLAG_TEIF  (1UL << 3U)
-#define FLAG_HTIF  (1UL << 4U)
-#define FLAG_TCIF  (1UL << 5U)
+#define FLAG_FEIF  (1U << 0U)
+#define FLAG_DMEIF (1U << 2U)
+#define FLAG_TEIF  (1U << 3U)
+#define FLAG_HTIF  (1U << 4U)
+#define FLAG_TCIF  (1U << 5U)
 #define FLAG_ALL   (FLAG_FEIF | FLAG_DMEIF | FLAG_TEIF | FLAG_HTIF | FLAG_TCIF)
 #define FLAG_CLEAR_ALL (FLAG_FEIF | FLAG_DMEIF | FLAG_TEIF | FLAG_HTIF | FLAG_TCIF)
 
@@ -151,6 +172,37 @@ static rcc_periph_t rcc_for_ctrl(uint32_t ci) {
     return (ci == 0U) ? RCC_PERIPH_DMA1 : RCC_PERIPH_DMA2;
 }
 
+/* RM0383 §9.3.17: a stream must be disabled (EN read as 0) before it is
+ * reprogrammed. Clear EN and wait until it reads 0, bounded by timeout_ms and
+ * by a hard poll cap (see DMA_EN_WAIT_POLL_LIMIT). Returns 1 when EN read 0
+ * (or timeout_ms == 0 and the single check already saw EN=0), 0 on timeout. */
+static uint8_t disable_stream_bounded(uint32_t ci, uint32_t s, uint32_t timeout_ms) {
+    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
+    reg_clear_bits32(cr, DMA_SxCR_EN);
+    uint32_t start = board_tick_ms();
+    for (uint32_t i = 0U; i < DMA_EN_WAIT_POLL_LIMIT; i++) {
+        if ((reg_read32(cr) & DMA_SxCR_EN) == 0U) {
+            return 1U;
+        }
+        if ((uint32_t)(board_tick_ms() - start) >= timeout_ms) {
+            return 0U;
+        }
+    }
+    return 0U;
+}
+
+/* RM0383 §9.5.10: DMDIS=0 enables direct mode, DMDIS=1 enables FIFO mode.
+ * FTH=01 (1/4 FIFO) matches the reset value and is kept in both modes.
+ * Peripheral transfers use direct mode; direct mode is forbidden for MEM2MEM
+ * (RM0383 §9.3.6), which uses FIFO mode. */
+static uint32_t fcr_value(bool mem2mem) {
+    uint32_t value = (uint32_t)DMA_SxFCR_FTH_0;
+    if (mem2mem) {
+        value |= (uint32_t)DMA_SxFCR_DMDIS;
+    }
+    return value;
+}
+
 mdrv_status_t mdrv_dma_port_validate(const mdrv_dma_config_t *cfg) {
     if (cfg == NULL) {
         return MDRV_ERR_ARG;
@@ -179,20 +231,23 @@ mdrv_status_t mdrv_dma_port_init(mdrv_dma_port_state_t *ps, const mdrv_dma_confi
     uint32_t ci = (uint32_t)cfg->ctrl;
     uint32_t s = cfg->channel;
     if (!rcc_periph_enable(rcc_for_ctrl(ci))) {
-        return MDRV_ERR_ARG;
+        return MDRV_ERR_UNSUPPORTED;
     }
-    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
-    /* RM0383 §9.3.17: a stream must be disabled before configuration; clear
-     * all flags afterwards. */
-    reg_clear_bits32(cr, DMA_SxCR_EN);
+    mask_irq(ci, s);
+    /* RM0383 §9.3.17: await EN=0 bounded before touching the stream. If EN
+     * does not clear, leave the stream untouched (do not program it) and
+     * report TIMEOUT; the portable core rolls back only its own claim. */
+    if (disable_stream_bounded(ci, s, DMA_EN_CLEAR_TIMEOUT_MS) == 0U) {
+        return MDRV_ERR_TIMEOUT;
+    }
     clear_stream_flags(ci, s);
-    /* Direct mode is the reset default (FCR.DMDIS=0 = FIFO enabled on F4/F7?
-     * RM0383 §9.5.10: FCR reset 0x21 -> DMDIS=0 (FIFO mode), FTH=01 (1/4).
-     * Write direct mode (DMDIS=1, FTH=01 = 0x25) so byte/word widths work
-     * without FIFO burst alignment constraints. */
-    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, FCR)),
-                DMA_SxFCR_DMDIS | DMA_SxFCR_FTH_0);
-    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), 0U);
+    /* Peripheral transfers default to direct mode (DMDIS=0, FTH=01); MEM2MEM
+     * switches to FIFO mode (DMDIS=1) in mdrv_dma_port_start(). */
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, FCR)), fcr_value(false));
+    /* RM0383 §9.3.3: program the static CHSEL selection without enabling the
+     * stream. */
+    uint32_t chsel = ((uint32_t)cfg->request & CFG_CHSEL_MASK) << DMA_SxCR_CHSEL_Pos;
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), chsel);
     (void)memset(ps, 0, sizeof(*ps));
     ps->words[PS_MAGIC] = PS_MAGIC_VALUE;
     ps->words[PS_CTRL] = ci;
@@ -210,12 +265,27 @@ void mdrv_dma_port_deinit(mdrv_dma_port_state_t *ps) {
     uint32_t s = 0U;
     if (ps_decode(ps, &ci, &s)) {
         mask_irq(ci, s);
-        reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), 0U);
+        /* Best-effort bounded disable. Never reset or gate the shared
+         * controller clock here (another stream may still be owned); only
+         * rewrite the stream configuration once EN reads 0 (RM0383 §9.3.17). */
+        if (disable_stream_bounded(ci, s, DMA_EN_CLEAR_TIMEOUT_MS) != 0U) {
+            reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), 0U);
+        }
         clear_stream_flags(ci, s);
     }
     if (ps != NULL) {
         (void)memset(ps, 0, sizeof(*ps));
     }
+}
+
+/* Gate the shared controller bus clock off. Called by the portable core only
+ * when the last owner of controller `ctrl_index` has been released (successful
+ * deinit or failed-init rollback of its own claim). */
+void mdrv_dma_port_clock_release(uint32_t ctrl_index) {
+    if (ctrl_index >= (uint32_t)MDRV_DMA_MAX_CONTROLLERS) {
+        return;
+    }
+    (void)rcc_periph_disable(rcc_for_ctrl(ctrl_index));
 }
 
 static uint32_t cr_value(uint32_t cfg, mdrv_dma_dir_t dir, bool circular) {
@@ -237,18 +307,39 @@ static uint32_t cr_value(uint32_t cfg, mdrv_dma_dir_t dir, bool circular) {
     return circular ? (value | DMA_SxCR_CIRC) : value;
 }
 
-static mdrv_status_t start_check(uint32_t cfg, mdrv_dma_dir_t dir, const void *mem,
-                                 uint32_t periph_addr, uint32_t count) {
-    if ((mem == NULL) || (count == 0U) || (count > 0xFFFFU) ||
-        ((uint32_t)dir > (uint32_t)MDRV_DMA_MEM2MEM)) {
+/* Argument checks before any register access (ARG precedence over
+ * UNSUPPORTED). Alignment of memory and peripheral addresses follows the
+ * configured item width (RM0383 §9.3.17 transfer width). */
+static mdrv_status_t start_args_check(uint32_t cfg, const void *mem, uint32_t periph_addr,
+                                      uint32_t count) {
+    if ((mem == NULL) || (count == 0U) || (count > 0xFFFFU)) {
         return MDRV_ERR_ARG;
     }
-    if ((dir == MDRV_DMA_MEM2MEM) && ((cfg & CFG_CIRC_BIT) != 0U)) {
-        /* RM0383 9.3.6: memory-to-memory is not allowed in circular mode. */
+    uint32_t wb = width_bytes(cfg_width(cfg));
+    if ((((uintptr_t)mem % wb) != 0U) || ((periph_addr % wb) != 0U)) {
+        return MDRV_ERR_ARG;
+    }
+    return MDRV_OK;
+}
+
+/* Direction and mode restrictions before any register access. */
+static mdrv_status_t start_mode_check(uint32_t cfg, mdrv_dma_dir_t dir, uint32_t ci) {
+    if ((uint32_t)dir > (uint32_t)MDRV_DMA_MEM2MEM) {
+        return MDRV_ERR_ARG;
+    }
+    if (dir != MDRV_DMA_MEM2MEM) {
+        return MDRV_OK;
+    }
+    if ((cfg & CFG_CIRC_BIT) != 0U) {
+        /* RM0383 §9.3.6: memory-to-memory is not allowed in circular mode. */
         return MDRV_ERR_UNSUPPORTED;
     }
-    uint32_t wb = width_bytes(cfg_width(cfg));
-    return ((((uintptr_t)mem % wb) != 0U) || ((periph_addr % wb) != 0U)) ? MDRV_ERR_ARG : MDRV_OK;
+    if (ci == 0U) {
+        /* RM0383 §9.3.6: only the DMA2 controller supports memory-to-memory
+         * transfers (DMA1 has no AHB peripheral port to the bus matrix). */
+        return MDRV_ERR_UNSUPPORTED;
+    }
+    return MDRV_OK;
 }
 
 mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
@@ -259,26 +350,33 @@ mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
         return MDRV_ERR_ARG;
     }
     uint32_t cfg = ps->words[PS_CFG];
-    mdrv_status_t chk = start_check(cfg, dir, mem, periph_addr, count);
+    mdrv_status_t chk = start_args_check(cfg, mem, periph_addr, count);
     if (chk != MDRV_OK) {
         return chk;
     }
-    bool circular = (cfg & CFG_CIRC_BIT) != 0U;
-    if ((dir == MDRV_DMA_MEM2MEM) && ((ci == 0U) || circular)) {
-        /* RM0383 §9.3.6: only DMA2 supports memory-to-memory; no circular. */
-        return MDRV_ERR_UNSUPPORTED;
+    chk = start_mode_check(cfg, dir, ci);
+    if (chk != MDRV_OK) {
+        return chk;
     }
-    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
-    /* RM0383 §9.3.3: stream disabled before programming PAR/M0AR/NDTR/CR. */
-    reg_clear_bits32(cr, DMA_SxCR_EN);
+    bool mem2mem = (dir == MDRV_DMA_MEM2MEM);
+    /* RM0383 §9.3.17: await EN=0 bounded before reprogramming. On timeout the
+     * stream is left untouched (still active/stuck) and TIMEOUT is returned. */
+    if (disable_stream_bounded(ci, s, DMA_EN_CLEAR_TIMEOUT_MS) == 0U) {
+        return MDRV_ERR_TIMEOUT;
+    }
+    bool circular = (cfg & CFG_CIRC_BIT) != 0U;
     clear_stream_flags(ci, s);
+    /* RM0383 §9.3.6 / §9.5.10: direct mode for peripheral transfers, FIFO mode
+     * for MEM2MEM (direct mode is forbidden in MEM2MEM). */
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, FCR)), fcr_value(mem2mem));
     reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, PAR)), periph_addr);
     reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, M0AR)), (uint32_t)(uintptr_t)mem);
     reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, NDTR)), count);
-    reg_write32(cr, cr_value(cfg, dir, circular));
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)),
+                cr_value(cfg, dir, circular));
     nvic_enable_irq(stream_irqn(ci, s));
-    ps->words[PS_FLAGS] |= FLAG_STARTED;
-    reg_set_bits32(cr, DMA_SxCR_EN);
+    ps->words[PS_FLAGS] = FLAG_STARTED;
+    reg_set_bits32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), DMA_SxCR_EN);
     return MDRV_OK;
 }
 
@@ -297,13 +395,34 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
         return MDRV_OK;
     }
     mask_irq(ci, s);
-    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
     /* RM0383 §9.3.17: clear EN, then wait until EN reads 0 before clearing
-     * flags and reusing the stream. */
-    reg_clear_bits32(cr, DMA_SxCR_EN);
-    uint8_t cleared = reg_wait_bits32(cr, DMA_SxCR_EN, 0U, timeout_ms, board_tick_ms);
+     * flags and reusing the stream. On timeout the NVIC line stays masked and
+     * flags are still cleared best effort; the caller must not reuse the
+     * stream. */
+    uint8_t cleared = disable_stream_bounded(ci, s, timeout_ms);
     clear_stream_flags(ci, s);
+    ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
     return (cleared != 0U) ? MDRV_OK : MDRV_ERR_TIMEOUT;
+}
+
+/* ISR-safe terminal commit: mask the NVIC line, clear EN and flags, and only
+ * report the terminal event when EN reads 0 (RM0383 §9.3.17: hardware may
+ * still access the buffer while EN=1). If EN is still 1 the stream stays
+ * contained (masked, flags cleared) and the terminal status is remembered in
+ * *ps; a later irq_ack() call delivers it once EN reads 0. Never waits. */
+static bool terminal_if_disabled(mdrv_dma_port_state_t *ps, uint32_t ci, uint32_t s,
+                                 mdrv_status_t status, mdrv_status_t *out_status) {
+    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
+    mask_irq(ci, s);
+    reg_clear_bits32(cr, DMA_SxCR_EN);
+    clear_stream_flags(ci, s);
+    ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
+    if ((reg_read32(cr) & DMA_SxCR_EN) == 0U) {
+        *out_status = status;
+        return true;
+    }
+    ps->words[PS_FLAGS] |= (status == MDRV_OK) ? FLAG_PENDING_TC : FLAG_PENDING_ERR;
+    return false;
 }
 
 bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status) {
@@ -312,14 +431,15 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
     if ((out_status == NULL) || !ps_decode(ps, &ci, &s)) {
         return false;
     }
+    uint32_t pending = ps->words[PS_FLAGS] & FLAG_PENDING_MASK;
+    if (pending != 0U) {
+        mdrv_status_t st = ((pending & FLAG_PENDING_ERR) != 0U) ? MDRV_ERR_DMA : MDRV_OK;
+        return terminal_if_disabled(ps, ci, s, st, out_status);
+    }
     uint32_t shift = stream_shift(s);
-    uint32_t flags = reg_read32(status_reg(ci, s)) >> shift;
+    uint32_t flags = (reg_read32(status_reg(ci, s)) >> shift) & 0x3FU;
     if ((flags & (FLAG_TEIF | FLAG_DMEIF | FLAG_FEIF)) != 0U) {
-        mask_irq(ci, s);
-        reg_clear_bits32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), DMA_SxCR_EN);
-        clear_stream_flags(ci, s);
-        *out_status = MDRV_ERR_DMA;
-        return true;
+        return terminal_if_disabled(ps, ci, s, MDRV_ERR_DMA, out_status);
     }
     if ((flags & FLAG_TCIF) == 0U) {
         if ((flags & FLAG_HTIF) != 0U) {
@@ -333,12 +453,9 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
         clear_stream_flags(ci, s);
         return false;
     }
-    /* Non-circular: hardware cleared EN at TC (RM0383 §9.3.14); mask IRQ and
-     * clear flags. */
-    mask_irq(ci, s);
-    clear_stream_flags(ci, s);
-    *out_status = MDRV_OK;
-    return true;
+    /* Non-circular TC: complete only once EN reads 0; never signal buffer
+     * reuse while hardware may still access it. */
+    return terminal_if_disabled(ps, ci, s, MDRV_OK, out_status);
 }
 
 void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps) {
@@ -352,6 +469,7 @@ void mdrv_dma_port_cache_clean(const void *addr, size_t len) {
 }
 
 void mdrv_dma_port_cache_invalidate(const void *addr, size_t len) {
+    /* Cortex-M4 (F411) has no D-cache. */
     (void)addr;
     (void)len;
 }
