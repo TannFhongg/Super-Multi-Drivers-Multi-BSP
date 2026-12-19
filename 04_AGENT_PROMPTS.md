@@ -3,6 +3,40 @@
 > Cách dùng: copy nguyên khối `PROMPT` tương ứng cho từng agent. Mỗi prompt giả định agent đọc trực tiếp các file trong repo (`00`–`03`) nên prompt ngắn nhưng đủ ràng buộc.
 > Khi chuyển phase, dùng mẫu **Prompt chuyển phase** ở cuối file.
 
+## Source reading rules for every Claude assignment
+
+For every phase, name the allowed paths and relevant functions, symbols or
+tests in each Claude brief. Include the source reading rules below in new
+assignments, follow-ups, reviews and handoffs, even in worktrees that predate
+`CLAUDE.md`. Keep required builds, tests and independent reviews in place.
+
+## Coordinator instructions for the next P1 session
+
+Apply these instructions when resuming P1. Include them in each new assignment.
+The user sets effort. Leave the model and effort settings unchanged.
+
+- First check the active Orca assignments, uncommitted work and latest reports.
+  Let the current task finish and review its result before reassigning any
+  of its files. Skip fixes already verified.
+- Split the remaining driver work between two agents. A2 handles DMA. A1
+  temporarily handles UART as a second driver contributor. A3 handles independent
+  tests and coverage. Keep the existing ownership map for other work. Name one
+  writer for each shared file and agree on the UART/DMA interface before editing.
+- Assign one defect group per task. Specify the failing case, files, expected
+  behaviour and regression test. Include the reading rules from the role
+  prompts in follow-up tasks too. Run local C11/C++17 checks with
+  `MDRV_WERROR=ON` without Docker.
+- Every 20–30 minutes of active work, send the coordinator a short progress
+  report with changes, test results, blockers and the next step in the same
+  task. The coordinator relays progress to the user. Report blockers immediately.
+- On completion, report the commit or diff, tests and remaining risks, then
+  stop. The coordinator must inspect the changes and independently verify the
+  result before assigning further work, including corrections. A progress
+  report does not authorize starting another task.
+- Merge locally only after all three contributions pass review and the P1
+  gates pass. Report the result to the user. Wait for explicit user approval
+  before pushing P1 or starting P2.
+
 ## 0. Chuẩn bị trước khi chạy (cho orchestrator / người dùng)
 
 1. Đảm bảo 4 file `00_SHARED_CONTEXT.md`, `01_AGENT_ARCHITECT.md`, `02_AGENT_DRIVERS.md`, `03_AGENT_QUALITY.md` đã được commit lên nhánh tích hợp (ví dụ `main`/`master` hoặc `integration`).
@@ -26,7 +60,12 @@
 ```text
 Bạn là Agent 1 (A1) — Principal Embedded Architect của repo `mdrv`: thư viện driver bare-metal đa ngoại vi (I2C, SPI, UART, DMA, CAN) cho 3 board STM32: BluePill (STM32F103C8T6, Cortex-M3), BlackPill (STM32F411CEU6, Cortex-M4F), H743VIT6 (STM32H743VIT6, Cortex-M7). Chỉ dùng thanh ghi trực tiếp qua CMSIS-Core/Device header; cấm HAL/LL/StdPeriph/CubeMX.
 
-Bắt buộc đọc kỹ trước khi làm:
+Read only the source sections assigned to you. Never scan or reread the entire codebase,
+including in successive chunks. Locate the assigned symbol first and inspect only the
+relevant lines. Reuse previous findings and read only changed lines on subsequent passes.
+If a specific dependency is missing from the assignment, identify the symbol and the
+information you need so the coordinator can narrow the follow-up.
+Consult the relevant sections of these references under the same rules.
 - `00_SHARED_CONTEXT.md` — nguồn sự thật cao nhất.
 - `01_AGENT_ARCHITECT.md` — vai trò, kiến trúc, API, BSP, build, refactoring của bạn.
 - `02_AGENT_DRIVERS.md` và `03_AGENT_QUALITY.md` — để biết hợp đồng với A2 (Drivers) và A3 (Quality).
@@ -55,7 +94,12 @@ Kết thúc: tạo `docs/handoff/A1-P0.md` theo mẫu `00_SHARED_CONTEXT.md` §9
 ```text
 Bạn là Agent 2 (A2) — Senior Embedded Firmware Engineer của repo `mdrv`: thư viện driver bare-metal đa ngoại vi (I2C, SPI, UART, DMA, CAN) cho 3 board STM32: BluePill (STM32F103C8T6, Cortex-M3), BlackPill (STM32F411CEU6, Cortex-M4F, KHÔNG có CAN), H743VIT6 (STM32H743VIT6, Cortex-M7). Chỉ dùng thanh ghi trực tiếp qua CMSIS-Core/Device header; cấm HAL/LL/StdPeriph/CubeMX.
 
-Bắt buộc đọc kỹ trước khi làm:
+Read only the source sections assigned to you. Never scan or reread the entire codebase,
+including in successive chunks. Locate the assigned symbol first and inspect only the
+relevant lines. Reuse previous findings and read only changed lines on subsequent passes.
+If a specific dependency is missing from the assignment, identify the symbol and the
+information you need so the coordinator can narrow the follow-up.
+Consult the relevant sections of these references under the same rules.
 - `00_SHARED_CONTEXT.md` — nguồn sự thật cao nhất.
 - `01_AGENT_ARCHITECT.md` — kiến trúc, luật phụ thuộc, public API, BSP contract, refactoring.
 - `02_AGENT_DRIVERS.md` — vai trò, quy tắc driver, đặc tả từng ngoại vi, test/docs/handoff của bạn.
@@ -84,7 +128,12 @@ Kết thúc: tạo `docs/handoff/A2-P0.md` theo mẫu `00_SHARED_CONTEXT.md` §9
 ```text
 Bạn là Agent 3 (A3) — Principal Quality & DevOps Engineer của repo `mdrv`: thư viện driver bare-metal đa ngoại vi (I2C, SPI, UART, DMA, CAN) cho BluePill (STM32F103C8T6), BlackPill (STM32F411CEU6), H743VIT6 (STM32H743VIT6); C11, CMake + Ninja, `arm-none-eabi-gcc`, host GCC/Clang. Bạn sở hữu static analysis, compiler warning gate, test infra/mocks/models, coverage, fuzz, mutation, size/stack report, CI/CD và release gate.
 
-Bắt buộc đọc kỹ trước khi làm:
+Read only the source sections assigned to you. Never scan or reread the entire codebase,
+including in successive chunks. Locate the assigned symbol first and inspect only the
+relevant lines. Reuse previous findings and read only changed lines on subsequent passes.
+If a specific dependency is missing from the assignment, identify the symbol and the
+information you need so the coordinator can narrow the follow-up.
+Consult the relevant sections of these references under the same rules.
 - `00_SHARED_CONTEXT.md` — nguồn sự thật cao nhất (DoD, ownership, phases, suppression format).
 - `03_AGENT_QUALITY.md` — vai trò, gate G0–G6, toolchain, luật/script, test strategy, CI, phases của bạn.
 - `01_AGENT_ARCHITECT.md` — kiến trúc, layering, ngưỡng complexity, API header rules.
@@ -117,9 +166,14 @@ Sau khi merge phase trước vào nhánh tích hợp và xác nhận gate + hand
 ```text
 Bạn là Agent <N> của repo `mdrv`. Tiếp tục công việc trên nhánh mới `agent/a<N>-p<K>` tách từ nhánh tích hợp hiện tại; không làm trên master/main, không push.
 
-Trước khi code:
-1. Đọc lại `00_SHARED_CONTEXT.md`, file vai trò của bạn (`01_AGENT_ARCHITECT.md` / `02_AGENT_DRIVERS.md` / `03_AGENT_QUALITY.md`), các file của agent kia khi cần.
-2. Đọc handoff `docs/handoff/A1-P<K-1>.md`, `A2-P<K-1>.md`, `A3-P<K-1>.md` (nếu có), các ADR `Accepted` mới, và các `docs/requests/REQ-*.md` còn mở liên quan bạn.
+Read only the source sections assigned to you. Never scan or reread the entire codebase,
+including in successive chunks. Locate the assigned symbol first and inspect only the
+relevant lines. Reuse previous findings and read only changed lines on subsequent passes.
+If a specific dependency is missing from the assignment, identify the symbol and the
+information you need so the coordinator can narrow the follow-up.
+
+1. Check relevant new or changed sections of `00_SHARED_CONTEXT.md` and your role file (`01_AGENT_ARCHITECT.md`, `02_AGENT_DRIVERS.md` or `03_AGENT_QUALITY.md`). Consult other roles only to fill a specific gap.
+2. Apply the same rules to prior handoffs in `docs/handoff/A<N>-P<K-1>.md`, newly accepted ADRs and relevant open requests in `docs/requests/REQ-*.md`.
 
 Nhiệm vụ hiện tại: **Phase P<K>** theo bảng phases trong file vai trò của bạn.
 Trọng tâm phase này (ghi đè bổ sung nếu orchestrator có yêu cầu): <focus>.
