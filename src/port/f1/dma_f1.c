@@ -21,10 +21,6 @@
 #include "port/common/reg.h"
 #include "port/common/rcc_periph.h"
 
-/* Prototype from the dma_port.h contract snapshot. Kept local so this backend
- * builds cleanly (-Wmissing-prototypes) until the shared header is updated. */
-void mdrv_dma_port_clock_release(uint32_t ctrl_index);
-
 _Static_assert(offsetof(DMA_Channel_TypeDef, CCR) == 0x00U, "DMA_CCRx offset");
 _Static_assert(offsetof(DMA_Channel_TypeDef, CNDTR) == 0x04U, "DMA_CNDTRx offset");
 _Static_assert(offsetof(DMA_Channel_TypeDef, CPAR) == 0x08U, "DMA_CPARx offset");
@@ -41,7 +37,6 @@ enum { PS_MAGIC = 0, PS_CTRL, PS_CH, PS_CFG, PS_FLAGS, PS_WORDS_USED };
 #define CFG_PRIO_SHIFT 3U
 #define CFG_WIDTH_MASK 0x3UL
 #define CFG_PRIO_MASK 0x3UL
-#define FLAG_STARTED (1UL << 0U)
 
 /* Short bounded internal wait for EN=0 before (re)programming (no timeout
  * parameter on init/start; matches the portable core's stop timeout). */
@@ -267,7 +262,6 @@ mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
     reg_write32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CNDTR)), count);
     reg_write32(ccr, ccr_value(cfg, dir, circular));
     nvic_enable_irq(channel_irqn(ch));
-    ps->words[PS_FLAGS] |= FLAG_STARTED;
     reg_set_bits32(ccr, DMA_CCR_EN);
     return MDRV_OK;
 }
@@ -291,15 +285,23 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
     reg_clear_bits32(ccr, DMA_CCR_EN | DMA_CCR_TCIE | DMA_CCR_TEIE | DMA_CCR_HTIE);
     bool cleared = wait_en_cleared(ccr, timeout_ms);
     clear_channel_flags(ch);
-    ps->words[PS_FLAGS] &= ~(uint32_t)FLAG_STARTED;
     return cleared ? MDRV_OK : MDRV_ERR_TIMEOUT;
 }
 
-static void irq_ack_terminal(mdrv_dma_port_state_t *ps, uint32_t ch) {
+/* Finish a terminal event without blocking in the ISR. The NVIC line is
+ * masked so a still-set flag cannot storm. If EN does not read 0 yet, leave
+ * the terminal flag set and return false: the event stays pending and is
+ * reported by a later irq_ack() once EN has cleared. */
+static bool irq_ack_terminal(uint32_t ch, mdrv_status_t status, mdrv_status_t *out_status) {
     mask_irq(ch);
-    reg_clear_bits32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR)), DMA_CCR_EN);
+    volatile uint32_t *ccr = ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR));
+    reg_clear_bits32(ccr, DMA_CCR_EN);
+    if ((reg_read32(ccr) & DMA_CCR_EN) != 0U) {
+        return false;
+    }
     clear_channel_flags(ch);
-    ps->words[PS_FLAGS] &= ~(uint32_t)FLAG_STARTED;
+    *out_status = status;
+    return true;
 }
 
 bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status) {
@@ -307,38 +309,44 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
     if ((out_status == NULL) || !ps_decode(ps, &ch)) {
         return false;
     }
-    if ((ps->words[PS_FLAGS] & FLAG_STARTED) == 0U) {
-        /* Spurious IRQ before start: clear any stale flags, report nothing. */
-        clear_channel_flags(ch);
-        return false;
-    }
     uint32_t shift = CH_SHIFT(ch);
     uint32_t flags = reg_read32(isr_reg()) >> shift;
-    if ((flags & FLAG_TE_MASK) != 0U) {
-        *out_status = MDRV_ERR_DMA;
-        irq_ack_terminal(ps, ch);
-        return true;
-    }
-    if ((flags & FLAG_TC_MASK) == 0U) {
+    bool te = (flags & FLAG_TE_MASK) != 0U;
+    bool tc = (flags & FLAG_TC_MASK) != 0U;
+    if (!te && !tc) {
         if ((flags & FLAG_HT_MASK) != 0U) {
             /* Half-transfer is informational only (HTIE is not enabled). */
             reg_write32(ifcr_reg(), FLAG_HT_MASK << shift);
         }
         return false;
     }
-    if ((ps->words[PS_CFG] & CFG_CIRC_BIT) != 0U) {
+    if (!te && ((ps->words[PS_CFG] & CFG_CIRC_BIT) != 0U)) {
         /* Circular wrap: clear TC/HT and keep the channel running (dma.h). */
         clear_channel_flags(ch);
         return false;
     }
-    /* F1 keeps EN set after TC (RM0008 §13.4.3); disable now and mask IRQ. */
-    *out_status = MDRV_OK;
-    irq_ack_terminal(ps, ch);
-    return true;
+    /* F1 keeps EN set after TC/TE (RM0008 §13.4.3); disable and mask IRQ. */
+    return irq_ack_terminal(ch, te ? MDRV_ERR_DMA : MDRV_OK, out_status);
 }
 
 void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps) {
-    (void)ps;
+    uint32_t ch = 0U;
+    if (!ps_decode(ps, &ch)) {
+        return;
+    }
+    uint32_t shift = CH_SHIFT(ch);
+    uint32_t flags = reg_read32(isr_reg()) >> shift;
+    bool te = (flags & FLAG_TE_MASK) != 0U;
+    bool tc = (flags & FLAG_TC_MASK) != 0U;
+    if ((!te && !tc) || (!te && ((ps->words[PS_CFG] & CFG_CIRC_BIT) != 0U))) {
+        return;
+    }
+    volatile uint32_t *ccr = ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR));
+    if ((reg_read32(ccr) & DMA_CCR_EN) == 0U) {
+        /* Deferred terminal is now safe: re-arm the NVIC line so the
+         * portable dispatcher delivers the pending terminal event. */
+        nvic_enable_irq(channel_irqn(ch));
+    }
 }
 
 void mdrv_dma_port_cache_clean(const void *addr, size_t len) {
