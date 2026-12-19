@@ -6,6 +6,7 @@
  */
 #include <string.h>
 
+#include "core/dma_transfer.h"
 #include "core/irq_bindings.h"
 #include "dma/dma_port.h"
 #include "fake_dma_port.h"
@@ -240,12 +241,70 @@ static void test_dma_circular_rx_wrap_and_abort(void) {
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&d));
 }
 
+
+static void test_dma_widths_cache_and_start_with_cb(void) {
+    static mdrv_dma_t d;
+    static MDRV_DMA_BUFFER uint32_t buf32[8];
+    mdrv_dma_config_t cfg = valid_cfg(false);
+    mdrv_fake_dma_stats_t st;
+
+    reset_fixture();
+    mdrv_test_cb_reset(&g_cb_ctx);
+    g_cb_calls = 0U;
+    cfg.width = MDRV_DMA_WIDTH_16;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
+    mdrv_dma_cache_clean(buf32, sizeof(buf32));
+    mdrv_dma_cache_invalidate(buf32, sizeof(buf32));
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(1U, st.cache_clean_calls);
+    MDRV_TEST_ASSERT_EQ_U32(1U, st.cache_invalidate_calls);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_buf_check(NULL, 8U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_buf_check(buf32, 0U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_buf_check(buf32, sizeof(buf32)));
+    /* start_with_cb: NULL args and 16-bit width path */
+    mdrv_dma_transfer_t tr = {MDRV_DMA_MEM2PERIPH, buf32, 0x100U, 2U, dma_cb, &g_cb_ctx};
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_start_with_cb(NULL, &tr));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_start_with_cb(&d, NULL));
+    tr.count = 0U;
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_start_with_cb(&d, &tr));
+    tr.count = 0x10000U;
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_start_with_cb(&d, &tr));
+    tr.count = 2U;
+    tr.dir = (mdrv_dma_dir_t)9;
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_start_with_cb(&d, &tr));
+    tr.dir = MDRV_DMA_MEM2PERIPH;
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_script_wait_event((uint32_t)cfg.ctrl, cfg.channel, 1U,
+                                                          MDRV_FAKE_DMA_EV_TC, 1U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_start_with_cb(&d, &tr));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_wait(&d, 20U));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+    /* DMA start injected failure rolls back to READY */
+    mdrv_test_cb_reset(&g_cb_ctx);
+    g_cb_calls = 0U;
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_push_start_status(MDRV_ERR_DMA));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_DMA,
+                            mdrv_dma_start(&d, MDRV_DMA_MEM2PERIPH, buf32, 0x100U, 2U));
+    MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&d));
+    /* deinit with stuck channel returns TIMEOUT and keeps owner claim */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_start(&d, MDRV_DMA_MEM2PERIPH, buf32, 0x100U, 2U));
+    mdrv_fake_dma_set_en_stuck((uint32_t)cfg.ctrl, cfg.channel, true);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_dma_deinit(&d));
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_is_busy(&d));
+    mdrv_fake_dma_set_en_stuck((uint32_t)cfg.ctrl, cfg.channel, false);
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&d));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_abort(NULL));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_deinit(NULL));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_dma_wait(NULL, 1U));
+    MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(NULL));
+}
+
 int main(void) {
     const mdrv_test_case_t cases[] = {
         {"dma_init_validate_claim_and_deinit", test_dma_init_validate_claim_and_deinit},
         {"dma_start_wait_complete_and_callbacks", test_dma_start_wait_complete_and_callbacks},
         {"dma_timeout_abort_and_dimension_checks", test_dma_timeout_abort_and_dimension_checks},
         {"dma_circular_rx_wrap_and_abort", test_dma_circular_rx_wrap_and_abort},
+        {"dma_widths_cache_and_start_with_cb", test_dma_widths_cache_and_start_with_cb},
     };
     return mdrv_test_run_all(cases, sizeof(cases) / sizeof(cases[0]), "dma_core");
 }

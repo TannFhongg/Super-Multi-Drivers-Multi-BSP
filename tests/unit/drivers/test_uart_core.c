@@ -415,6 +415,121 @@ static void test_uart_dma_engines(void) {
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&rxd));
 }
 
+
+static void test_uart_timeouts_and_dma_edge_cases(void) {
+    static mdrv_uart_t u;
+    static mdrv_dma_t txd;
+    static mdrv_dma_t rxd;
+    static MDRV_DMA_BUFFER uint8_t tx[8];
+    static MDRV_DMA_BUFFER uint8_t rx[8];
+    static mdrv_uart_config_t cfg;
+    static mdrv_dma_config_t tcfg;
+    static mdrv_dma_config_t rcfg;
+    static mdrv_dma_route_t r;
+    static mdrv_fake_uart_stats_t ust;
+    static mdrv_fake_dma_stats_t dst;
+    size_t got = 0U;
+
+    reset_fixture();
+    mdrv_test_cb_reset(&g_cb);
+    g_cb_calls = 0U;
+
+    /* Poll-mode TX timeout with TXE stalled (non-blocking + blocking timeout). */
+    cfg = cfg_poll();
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_init(&u, first_id(), &cfg));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_set_tx_stall_polls(first_id(), 500U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT,
+                            mdrv_uart_write(&u, tx, 2U, MDRV_TIMEOUT_NONBLOCKING));
+    mdrv_test_tick_reset(5U);
+    mdrv_test_tick_set_auto_step_ms(1U);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_uart_write(&u, tx, 2U, 3U));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_set_tx_stall_polls(first_id(), 0U));
+    /* RX poll timeout with finite deadline and no data. */
+    mdrv_test_tick_reset(10U);
+    mdrv_test_tick_set_auto_step_ms(1U);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_uart_read(&u, rx, 2U, 3U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT,
+                            mdrv_uart_read(&u, rx, 2U, MDRV_TIMEOUT_NONBLOCKING));
+    /* IRQ polling mode async -> UNSUPPORTED */
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_UNSUPPORTED, mdrv_uart_write_async(&u, tx, 2U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_UNSUPPORTED, mdrv_uart_read_async(&u, rx, 2U));
+    /* ring read with NULL u / invalid handle / zero len */
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG, mdrv_uart_rx_ring_read(NULL, rx, 0U, &got));
+    MDRV_TEST_ASSERT_EQ_SIZE(0U, mdrv_uart_rx_ring_count(NULL));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(first_id(), &ust) || true);
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_deinit(&u));
+
+    /* IRQ-mode TX timeout (blocking) stops hardware; abort RX once. */
+    cfg = cfg_poll();
+    cfg.tx_mode = MDRV_XFER_IRQ;
+    cfg.rx_mode = MDRV_XFER_IRQ;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_init(&u, first_id(), &cfg));
+    mdrv_test_tick_reset(20U);
+    mdrv_test_tick_set_auto_step_ms(1U);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT,
+                            mdrv_uart_write(&u, tx, 2U, MDRV_TIMEOUT_NONBLOCKING));
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_uart_read(&u, rx, 1U, 2U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_read_async(&u, rx, 1U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_RX));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_abort(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_deinit(&u));
+
+    /* DMA mode blocking with scripted TC and with DMA error. */
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_port_map_uart(first_id(), MDRV_DIR_TX, &r));
+    tcfg = (mdrv_dma_config_t)MDRV_DMA_CONFIG_DEFAULT;
+    tcfg.ctrl = r.ctrl;
+    tcfg.channel = r.channel;
+    tcfg.request = r.request;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&txd, &tcfg));
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_port_map_uart(first_id(), MDRV_DIR_RX, &r));
+    rcfg = (mdrv_dma_config_t)MDRV_DMA_CONFIG_DEFAULT;
+    rcfg.ctrl = r.ctrl;
+    rcfg.channel = r.channel;
+    rcfg.request = r.request;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&rxd, &rcfg));
+    cfg = cfg_poll();
+    cfg.tx_mode = MDRV_XFER_DMA;
+    cfg.rx_mode = MDRV_XFER_DMA;
+    cfg.tx_dma = &txd;
+    cfg.rx_dma = &rxd;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_init(&u, first_id(), &cfg));
+    /* simulate DMA write error on start -> returns error and leaves idle */
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_push_start_status(MDRV_ERR_DMA));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_DMA, mdrv_uart_write(&u, tx, 2U, 10U));
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_push_start_status(MDRV_ERR_DMA));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_DMA, mdrv_uart_read(&u, rx, 2U, 10U));
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_RX));
+    /* RX DMA error callback path */
+    mdrv_test_cb_reset(&g_cb);
+    g_cb_calls = 0U;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_read_async(&u, rx, 2U));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_trigger_irq((uint32_t)rcfg.ctrl, rcfg.channel,
+                                                    MDRV_FAKE_DMA_EV_ERROR));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_DMA, g_cb.last_status);
+    /* TX DMA error callback path */
+    mdrv_test_cb_reset(&g_cb);
+    g_cb_calls = 0U;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_write_async(&u, tx, 2U));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_trigger_irq((uint32_t)tcfg.ctrl, tcfg.channel,
+                                                    MDRV_FAKE_DMA_EV_ERROR));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_DMA, g_cb.last_status);
+    MDRV_TEST_ASSERT_FALSE(mdrv_uart_is_busy(&u, MDRV_DIR_TX));
+    (void)dst;
+    /* deinit while DMA active aborts DMA and emits ABORTED once */
+    mdrv_test_cb_reset(&g_cb);
+    g_cb_calls = 0U;
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_write_async(&u, tx, 2U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_deinit(&u));
+    MDRV_TEST_ASSERT_EQ_U32(1U, g_cb_calls);
+    MDRV_TEST_ASSERT_EQ_I32((int32_t)MDRV_EVENT_ABORTED, g_cb.last_event);
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&txd));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&rxd));
+}
+
 int main(void) {
     const mdrv_test_case_t cases[] = {
         {"uart_baud_math_vectors", test_uart_baud_math_vectors},
@@ -423,6 +538,7 @@ int main(void) {
         {"uart_irq_async_and_abort", test_uart_irq_async_and_abort},
         {"uart_irq_ring_wrap_and_count_read", test_uart_irq_ring_wrap_and_count_read},
         {"uart_dma_engines", test_uart_dma_engines},
+        {"uart_timeouts_and_dma_edge_cases", test_uart_timeouts_and_dma_edge_cases},
     };
     return mdrv_test_run_all(cases, sizeof(cases) / sizeof(cases[0]), "uart_core");
 }

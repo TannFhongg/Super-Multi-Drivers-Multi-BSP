@@ -95,7 +95,7 @@ static mdrv_status_t pstat_status(uint32_t p) {
     return ((p & MDRV_UART_PSTAT_PE) != 0U) ? MDRV_ERR_PARITY : MDRV_OK;
 }
 
-static bool timeout_hit(mdrv_timeout_t deadline, uint32_t timeout_ms) {
+static bool deadline_passed(mdrv_timeout_t deadline, uint32_t timeout_ms) {
     return (timeout_ms != MDRV_TIMEOUT_FOREVER) &&
            mdrv_timeout_expired(mdrv_tick_now_ms(), deadline);
 }
@@ -468,7 +468,7 @@ static inline mdrv_status_t dir_wait(mdrv_uart_t *u, bool tx, uint32_t timeout_m
             mdrv_crit_unlock(key);
             return st;
         }
-        if ((timeout_ms == 0U) || timeout_hit(deadline, timeout_ms)) {
+        if ((timeout_ms == 0U) || deadline_passed(deadline, timeout_ms)) {
             return MDRV_ERR_TIMEOUT;
         }
         mdrv_uart_port_state_t lps;
@@ -488,12 +488,12 @@ static inline mdrv_status_t tx_poll(mdrv_uart_t *u, const uint8_t *buf, size_t l
         if ((mdrv_uart_port_status(ps) & MDRV_UART_PSTAT_TXE) != 0U) {
             mdrv_uart_port_tx_put(ps, (uint32_t)buf[i]);
             i++;
-        } else if ((timeout_ms == 0U) || timeout_hit(deadline, timeout_ms)) {
+        } else if ((timeout_ms == 0U) || deadline_passed(deadline, timeout_ms)) {
             return MDRV_ERR_TIMEOUT;
         }
     }
     while ((mdrv_uart_port_status(ps) & MDRV_UART_PSTAT_TC) == 0U) {
-        if ((timeout_ms == 0U) || timeout_hit(deadline, timeout_ms)) {
+        if ((timeout_ms == 0U) || deadline_passed(deadline, timeout_ms)) {
             return MDRV_ERR_TIMEOUT;
         }
     }
@@ -516,7 +516,7 @@ static inline mdrv_status_t rx_poll(mdrv_uart_t *u, uint8_t *buf, size_t len, ui
             if (st != MDRV_OK) {
                 return st;
             }
-        } else if ((timeout_ms == 0U) || timeout_hit(deadline, timeout_ms)) {
+        } else if ((timeout_ms == 0U) || deadline_passed(deadline, timeout_ms)) {
             return MDRV_ERR_TIMEOUT;
         }
     }
