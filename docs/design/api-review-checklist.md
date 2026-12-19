@@ -102,3 +102,22 @@ peripheral; mark `PASS` / `N/A` (with reason) / `FAIL` (blocks freeze).
      `cppcheck` / `doxygen` / `gcovr`; local coverage is collected via
      `tools/collect_gcov.py` (gcov JSON, local GCC 16.1.0). Docker / remote
      GitHub CI and hardware HIL (`UNTESTED-HW`) were not run.
+  6. **Refactor #1 final re-review (2026-12-20, snapshot `review-queue12`)**:
+     supersedes the P1 NOT-accepted status in item 3 above (historical
+     `64d5e81`/`d0712ef` evidence preserved). Public v0.1.0 header signatures
+     and ABI remain unchanged; `hostres.log` passes **57/57** (including
+     `static_public_headers_{f1,f4,h7}`, `static_abi_defaults_{f1,f4,h7}_{c11,cpp17}`,
+     `static_negative_compile`, `test_port_backend_{f1,f4,h7}`,
+     `test_driver_backend_{dma,uart}_{f1,f4,h7}`,
+     `test_driver_dma_deferred_{f1,f4,h7}` 8/8 × 3, and
+     `test_driver_{dma,uart}_core_{f1,f4,h7}`). Private contracts added by A1
+     are aligned: `mdrv_dma_check_uart_route()` (`src/core/dma_transfer.h`,
+     `25faa42`) is implemented in `src/dma/dma.c` and called from
+     `src/uart/uart.c`, and `mdrv_dma_deferred_tick()` (`src/core/irq_bindings.h`,
+     `287543f`) matches `src/dma/dma_port.h` and `dma_deferred_tick_impl()`.
+     DMA and UART runtime contracts are now host/shadow-register verified
+     (SPI/I2C/CAN remain P2–P3 runtime-untested); **Refactor #1 PASS (closed)**
+     per `docs/design/refactor-1.md` §8. Non-API remaining items: DevEBox
+     OQ-21 / `UNTESTED-HW`, coordinator matrix/merge sign-off,
+     `ci/coverage-baseline.json` re-baseline, and CI/Linux sanitizer/lint
+     gates.
