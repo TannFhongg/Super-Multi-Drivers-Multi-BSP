@@ -1,11 +1,23 @@
 {
   "schema_version": 1,
-  "phase": "P0",
-  "commit": "uninitialized",
-  "scope": ["src/core", "src/i2c", "src/spi", "src/uart", "src/dma", "src/can"],
+  "phase": "P1",
+  "commit": "0d870fb",
+  "scope": [
+    "src/core",
+    "src/i2c",
+    "src/spi",
+    "src/uart",
+    "src/dma",
+    "src/can"
+  ],
   "overall": {
-    "line_pct": 0.0,
-    "branch_pct": 0.0
+    "line_pct": 94.17,
+    "branch_pct": 100.0
   },
-  "modules": {}
+  "modules": {
+    "core": {
+      "line_pct": 94.17,
+      "branch_pct": 100.0
+    }
+  }
 }

@@ -25,6 +25,15 @@ if(MDRV_ENABLE_COVERAGE)
         target_link_options(mdrv_coverage INTERFACE
             --coverage
         )
+        find_program(MDRV_GCOVR_BIN gcovr)
+        find_program(MDRV_GCOV_BIN gcov)
+        if(MDRV_GCOVR_BIN)
+            message(STATUS "mdrv_coverage: using gcovr (${MDRV_GCOVR_BIN})")
+        elseif(MDRV_GCOV_BIN)
+            message(STATUS "mdrv_coverage: gcovr not found; use tools/collect_gcov.py with ${MDRV_GCOV_BIN}")
+        else()
+            message(STATUS "mdrv_coverage: neither gcovr nor gcov found on PATH")
+        endif()
     else()
         message(FATAL_ERROR
             "Unsupported compiler '${CMAKE_C_COMPILER_ID}' for MDRV_ENABLE_COVERAGE")

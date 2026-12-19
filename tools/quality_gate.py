@@ -183,6 +183,12 @@ def build_steps(root: Path, preset: str) -> list[GateStep]:
             (py, str(root / "tools" / "check_docs_links.py")),
             fast=True,
         ),
+        GateStep(
+            "uart-vectors",
+            "G4",
+            (py, str(root / "tests" / "models" / "gen_uart_vectors.py"), "--check"),
+            fast=True,
+        ),
     ]
 
     if preset == "p0-tooling":

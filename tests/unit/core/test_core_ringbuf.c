@@ -20,6 +20,10 @@ static void test_ringbuf_init_and_null_safety(void) {
     MDRV_TEST_ASSERT_FALSE(mdrv_ringbuf_pop(&rb, &byte_out));
     MDRV_TEST_ASSERT_EQ_SIZE(0U, mdrv_ringbuf_read(&rb, dst, sizeof(dst)));
 
+    /* Non-NULL buffer with size == 0 must still reject push */
+    MDRV_TEST_ASSERT_TRUE(mdrv_ringbuf_init(&rb, storage, 0U));
+    MDRV_TEST_ASSERT_FALSE(mdrv_ringbuf_push(&rb, 0xBBU));
+
     /* NULL rb/dst parameter defensive behavior */
     mdrv_ringbuf_reset(NULL);
     MDRV_TEST_ASSERT_EQ_SIZE(0U, mdrv_ringbuf_count(NULL));

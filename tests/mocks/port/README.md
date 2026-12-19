@@ -2,9 +2,11 @@
 
 Owned by Agent 3 (Quality).
 
-Contains reusable fake-port primitives (`fake_port_common.h/.c`) and per-peripheral
-fake port implementations (`fake_dma_port.c`, `fake_uart_port.c`, etc.) added as
-A2 freezes each `src/<periph>/<periph>_port.h` contract starting in P1.
+Contains reusable fake-port primitives (`fake_port_common.{h,c}`) for deterministic
+status/fault injection. Per-peripheral link-time fake ports (`fake_dma_port.c`,
+`fake_uart_port.c`) match A2's private `src/<periph>/<periph>_port.h` headers and
+will be added as soon as A2 commits those contracts on `agent/a2-p1`
+(tracked in `docs/requests/REQ-QA-DRV-002.md`).
 
 ## Design Rules
 

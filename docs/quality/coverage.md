@@ -17,6 +17,16 @@ Owned by Agent 3 (Quality). Implements `03_AGENT_QUALITY.md` §5.4.
     --print-summary
   ```
 - For Clang host builds, pass `--gcov-executable "llvm-cov gcov"`.
+- **Windows local collector (when `gcovr` is absent)**: use GCC `gcov 16.1.0` JSON format v2
+  via `tools/collect_gcov.py` (stdlib only, deduplicates inline header lines/branches across
+  multiple `.gcno` units and emits per-function branch counts for timing-math gating):
+  ```bash
+  python tools/collect_gcov.py --build-dir build/host-test-coverage \
+    --output build/host-test-coverage/coverage-summary.json \
+    --markdown build/host-test-coverage/coverage-summary.md
+  python tools/coverage_check.py \
+    --summary build/host-test-coverage/coverage-summary.json --phase P1
+  ```
 
 ## 2. Scope & Phase Floors
 
@@ -36,11 +46,14 @@ Owned by Agent 3 (Quality). Implements `03_AGENT_QUALITY.md` §5.4.
 
 ## 3. Baseline Ratchet (`ci/coverage-baseline.json`)
 
-- Enforced by `python tools/coverage_check.py --summary reports/coverage/summary.json`:
+- Enforced by `python tools/coverage_check.py --summary reports/coverage/function-summary.json`:
+  - Requires verifiable, non-empty function-level branch evidence from `tools/collect_gcov.py`
+    (rejects files-only summaries such as `gcovr --json-summary` in P1+, including missing,
+    malformed, zero-branch, or non-matching timing/timeout/UART-math entries, using exact counts).
   - Fails if portable coverage drops below the active phase floor.
   - Fails if overall portable line/branch coverage or any module's line coverage drops by more
     than `0.2` percentage points (`ratchet_max_drop_pct`) below `ci/coverage-baseline.json`.
 - Update the baseline intentionally on feature/test improvements via:
   ```bash
-  python tools/update_coverage_baseline.py --summary reports/coverage/summary.json --phase P1 --commit <sha>
+  python tools/update_coverage_baseline.py --summary reports/coverage/function-summary.json --phase P1 --commit <sha>
   ```

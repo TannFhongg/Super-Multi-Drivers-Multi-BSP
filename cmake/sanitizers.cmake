@@ -42,7 +42,8 @@ if(MDRV_ENABLE_SANITIZERS)
         message(FATAL_ERROR
             "Requested host sanitizers (${MDRV_SANITIZERS}) failed compile/link check "
             "with compiler ${CMAKE_C_COMPILER_ID} (${CMAKE_C_COMPILER}). "
-            "Use the pinned CI container or Linux Clang/GCC toolchain.")
+            "Note: Windows MSYS2 UCRT64 GCC does not ship libasan/libubsan; "
+            "use a Linux Clang/GCC toolchain or the pinned CI container.")
     endif()
 
     target_compile_options(mdrv_sanitizers INTERFACE ${_mdrv_san_flags})
