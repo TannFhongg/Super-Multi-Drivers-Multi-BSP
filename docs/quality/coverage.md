@@ -17,6 +17,16 @@ Owned by Agent 3 (Quality). Implements `03_AGENT_QUALITY.md` §5.4.
     --print-summary
   ```
 - For Clang host builds, pass `--gcov-executable "llvm-cov gcov"`.
+- **Windows local collector (when `gcovr` is absent)**: use GCC `gcov 16.1.0` JSON format v2
+  via `tools/collect_gcov.py` (stdlib only, deduplicates inline header lines/branches across
+  multiple `.gcno` units and emits per-function branch counts for timing-math gating):
+  ```bash
+  python tools/collect_gcov.py --build-dir build/host-test-coverage \
+    --output build/host-test-coverage/coverage-summary.json \
+    --markdown build/host-test-coverage/coverage-summary.md
+  python tools/coverage_check.py \
+    --summary build/host-test-coverage/coverage-summary.json --phase P1
+  ```
 
 ## 2. Scope & Phase Floors
 

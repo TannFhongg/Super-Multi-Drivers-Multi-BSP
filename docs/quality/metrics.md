@@ -27,3 +27,24 @@ Owned by Agent 3 (Quality). Updated at the end of each phase using verified tool
   - `tools/check_tool_versions.py --mode local --json`: `rc=0` with `C:/msys64/ucrt64/bin` first on `PATH` (`gcc` = `16.1.0`, `arm-none-eabi-gcc` = `15.2.1`) and default `PATH` (`gcc` = `11.5.0`, `arm-none-eabi-gcc` = `15.2.1`).
   - `ruff` (`ci/ruff.toml`): `0` errors; `mypy --strict` (`ci/mypy.ini`): `24` files clean.
   - `pytest -p no:cacheprovider tests/unit/tools/test_symbols_size_coverage_versions.py -v`: `8/8` passed.
+
+## Phase P1 Test Infrastructure & Baseline (2026-12-19, base `0d870fb`)
+
+- **Host Test Suite (`build/host-test-coverage` & `build/host-test`, GCC/G++ 16.1.0, `MDRV_WERROR=ON`)**:
+  - **27/27 CTest targets passed** (0 warnings, 0 failures): support selftest (C11/C++17), host hooks (C11/C++17), UART model & golden vectors (C11/C++17), `port/common` reg (C11/C++17), F1/F4/H7 shadow CMSIS fakes (C11 + H7 C++17), `static_negative_compile`, `static_public_headers_{f1,f4,h7}`, `static_abi_defaults_{f1,f4,h7}_{c11,cpp17}`, `core` (`ringbuf`, `timeout`, `crit_tick`, `status_str`, C++17).
+- **Real Measured Coverage (`gcov 16.1.0` JSON v2 via `tools/collect_gcov.py` + `tools/coverage_check.py --phase P1`)**:
+  - **Portable scope (`src/core/**` — P1 floor >= 75.0% line, timing math 100.0% branch)**: **`94.17%` line (97/103), `100.00%` branch (50/50)** -> **PASS** (`ci/coverage-baseline.json` updated via `tools/update_coverage_baseline.py`).
+    - `src/core/ringbuf.c`: 83/83 line (100.00%), 46/46 branch (100.00%)
+    - `src/core/status_str.c`: 5/5 line (100.00%), 2/2 branch (100.00%)
+    - `src/core/timeout.h`: 9/9 line (100.00%), 2/2 branch (100.00%)
+    - `src/core/crit.c`: 0/4 line (0.00%, weak default overridden by `tests/support/mdrv_test.c` per ADR-0006; kept in denominator honestly)
+    - `src/core/timeout.c`: 0/2 line (0.00%, weak default overridden by `tests/support/mdrv_test.c` per ADR-0006; kept in denominator honestly)
+  - **Port scope (`src/port/common/**`, tracked separately)**: **`100.00%` line (90/90), `100.00%` branch (30/30)** (`cache.h` 12/12 line, 12/12 branch; `nvic.h` 18/18 line; `rcc_periph.h` 35/35 line, 8/8 branch; `reg.h` 25/25 line, 10/10 branch).
+  - **Driver portable coverage (`src/dma/**`, `src/uart/**`)**: **PENDING** (`agent/a2-p1` has no committed driver sources yet at time of run).
+- **Shadow CMSIS Sync Proof (`tests/unit/tools/test_shadow_cmsis_sync.py`)**: F1 (27 offset/size, 105 `*_Pos`, 10 IRQn), F4 (53 offset/size, 114 `*_Pos`, 19 IRQn), H7 (96 offset/size, 122 `*_Pos`, 25 IRQn) verified byte-for-byte against `third_party/`.
+- **Golden Vectors (`tests/models/gen_uart_vectors.py --check`)**: 38 UART baud/BRR/prescaler vectors + 9 DMA channel/stream conflict vectors matching RM0008, RM0383, RM0433, and ADR-0013 (`OVER16`, exact 2% cross-multiply check, H7 prescaler search).
+- **Unified Local CI Gate (`python tools/quality_gate.py --preset ci`)**: **38/38 steps PASS (`rc=0`)** across `G0`–`G5`, `ruff` (0 errors), `mypy --strict` (29 files clean), `pytest tests/unit/tools` (**59 passed**), 27/27 host CTest, all 6 ARM board builds (`{bluepill,blackpill,h743}-{debug,release}`), 6× `check_symbols`, 6× `size_report`, and 4-DB `check_analyzed_files`.
+- **Honest Local Tool Gaps (not run / not weakened)**:
+  - `host-test-asan` configure fails cleanly (`rc=1`, `MDRV_SANITIZERS_SUPPORTED - Failed`) because Windows MSYS2 UCRT64 GCC 16.1.0 lacks `libasan`/`libubsan`.
+  - `clang`, `clang-tidy`, `clang-format`, `cppcheck`, `doxygen`, `lizard`, `gcovr`, Docker, and remote CI are absent / out of scope locally.
+- **Hardware Status**: `UNTESTED-HW` (P0 user-reported success on BluePill, BlackPill, and DevEBox H743; no P1 hardware or HIL logs).
