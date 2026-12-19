@@ -103,22 +103,29 @@ static mdrv_status_t uart_init_claim(mdrv_uart_t *u, mdrv_uart_id_t id,
     if ((cfg == NULL) || !uart_cfg_valid(cfg) || !uart_id_slot(id, &slot)) {
         return MDRV_ERR_ARG;
     }
+    /* ADR-0003 precedence: ARG -> STATE -> BUSY -> UNSUPPORTED -> (clock ARG). */
+    uart_state_t s;
+    mdrv_crit_key_t key;
+    uget(u, &s, &key);
+    if (s.magic == U_MAGIC) {
+        mdrv_crit_unlock(key);
+        return MDRV_ERR_STATE;
+    }
+    if (mdrv_uart_owners[slot] != NULL) {
+        mdrv_crit_unlock(key);
+        return MDRV_ERR_BUSY;
+    }
+    mdrv_crit_unlock(key);
     mdrv_status_t st = uart_init_validate(id, cfg, baud);
     if (st != MDRV_OK) {
         return st;
     }
-    uart_state_t s;
-    mdrv_crit_key_t key;
-    uget(u, &s, &key);
-    bool in_use = (s.magic == U_MAGIC);
+    key = mdrv_crit_lock();
     bool claimed = (mdrv_uart_owners[slot] != NULL);
-    if (!in_use && !claimed) {
+    if (!claimed) {
         mdrv_uart_owners[slot] = u;
     }
     mdrv_crit_unlock(key);
-    if (in_use) {
-        return MDRV_ERR_STATE;
-    }
     return claimed ? MDRV_ERR_BUSY : MDRV_OK;
 }
 
