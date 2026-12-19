@@ -134,19 +134,32 @@ static inline mdrv_status_t tx_start_dma(mdrv_uart_t *u, const uint8_t *buf, siz
     s.txlen = len;
     s.txpos = 0U;
     s.txst = MDRV_OK;
-    s.flags |= (F_TX_ACTIVE | F_TX_DMA);
+    s.flags |= (F_TX_ACTIVE | F_TX_DMA | F_TX_DMA_NOREQ);
     s.flags &= ~(uint32_t)(F_TX_WAITTC | F_TX_ABORTING);
     s.flags = async ? (s.flags | F_TX_USER) : (s.flags & ~(uint32_t)F_TX_USER);
-    uart_dma_req_sync(&s);
     mdrv_dma_transfer_t tr = {MDRV_DMA_MEM2PERIPH, buf,
                               mdrv_uart_port_dma_addr(&s.ps, MDRV_DIR_TX), len, tx_dma_cb, u};
     uput(u, &s, key);
     mdrv_status_t st = mdrv_dma_start_with_cb(dma, &tr);
-    if (st != MDRV_OK) {
+    if (st == MDRV_OK) {
+        uget(u, &s, &key);
+        uint32_t m = F_TX_ACTIVE | F_TX_DMA | F_TX_DMA_NOREQ;
+        if ((s.flags & m) == m) {
+            s.flags &= ~(uint32_t)F_TX_DMA_NOREQ;
+            uart_dma_req_sync(&s);
+            uput(u, &s, key);
+        } else {
+            mdrv_crit_unlock(key);
+        }
+    } else if (st != MDRV_ERR_TIMEOUT) {
+        /* Genuine rollback or unrelated BUSY: the DMA handle did not take
+         * ownership, so drop only this direction's attempt (no callback). */
         uget(u, &s, &key);
         (void)tx_take_user(&s, st);
         uput(u, &s, key);
     }
+    /* MDRV_ERR_TIMEOUT: EN stuck, DMA handle keeps the buffer; retain the
+     * UART direction/claim/context until abort/deinit observes EN=0. */
     return st;
 #else
     (void)u;
@@ -314,19 +327,32 @@ static inline mdrv_status_t rx_start_dma(mdrv_uart_t *u, uint8_t *buf, size_t le
     s.rxlen = len;
     s.rxpos = 0U;
     s.rxst = MDRV_OK;
-    s.flags |= (F_RX_ACTIVE | F_RX_DMA);
+    s.flags |= (F_RX_ACTIVE | F_RX_DMA | F_RX_DMA_NOREQ);
     s.flags &= ~(uint32_t)F_RX_ABORTING;
     s.flags = async ? (s.flags | F_RX_USER) : (s.flags & ~(uint32_t)F_RX_USER);
-    uart_dma_req_sync(&s);
     mdrv_dma_transfer_t tr = {MDRV_DMA_PERIPH2MEM, buf,
                               mdrv_uart_port_dma_addr(&s.ps, MDRV_DIR_RX), len, rx_dma_cb, u};
     uput(u, &s, key);
     mdrv_status_t st = mdrv_dma_start_with_cb(dma, &tr);
-    if (st != MDRV_OK) {
+    if (st == MDRV_OK) {
+        uget(u, &s, &key);
+        uint32_t m = F_RX_ACTIVE | F_RX_DMA | F_RX_DMA_NOREQ;
+        if ((s.flags & m) == m) {
+            s.flags &= ~(uint32_t)F_RX_DMA_NOREQ;
+            uart_dma_req_sync(&s);
+            uput(u, &s, key);
+        } else {
+            mdrv_crit_unlock(key);
+        }
+    } else if (st != MDRV_ERR_TIMEOUT) {
+        /* Genuine rollback or unrelated BUSY: the DMA handle did not take
+         * ownership, so drop only this direction's attempt (no callback). */
         uget(u, &s, &key);
         (void)rx_take_user(&s, st);
         uput(u, &s, key);
     }
+    /* MDRV_ERR_TIMEOUT: EN stuck, DMA handle keeps the buffer; retain the
+     * UART direction/claim/context until abort/deinit observes EN=0. */
     return st;
 #else
     (void)u;

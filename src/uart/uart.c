@@ -204,13 +204,15 @@ mdrv_status_t mdrv_uart_init(mdrv_uart_t *u, mdrv_uart_id_t id, const mdrv_uart_
         return st;
     }
     uart_fill_state(&s, id, cfg);
+    mdrv_crit_key_t key = mdrv_crit_lock();
+    (void)memcpy(u->priv, &s, sizeof(s));
+    mdrv_crit_unlock(key);
+    /* Publish the handle state before enabling RX interrupt sources so an
+     * incoming IRQ always observes a valid owner-bound handle. */
     if ((cfg->rx_mode == MDRV_XFER_IRQ) || (cfg->rx_ring != NULL)) {
         mdrv_uart_port_irq_enable(&s.ps, true);
         mdrv_uart_port_rx_irq_set(&s.ps, true, true);
     }
-    mdrv_crit_key_t key = mdrv_crit_lock();
-    (void)memcpy(u->priv, &s, sizeof(s));
-    mdrv_crit_unlock(key);
     return MDRV_OK;
 }
 

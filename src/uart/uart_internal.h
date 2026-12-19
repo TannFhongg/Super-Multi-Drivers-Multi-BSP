@@ -35,6 +35,8 @@
 #define F_RX_DMA      (1UL << 7U) /* RX DMA transfer in flight */
 #define F_TX_ABORTING (1UL << 8U) /* stop in progress: suppress TX callbacks */
 #define F_RX_ABORTING (1UL << 9U) /* stop in progress: suppress RX callbacks */
+#define F_TX_DMA_NOREQ (1UL << 10U) /* TX DMA start not accepted yet: request off */
+#define F_RX_DMA_NOREQ (1UL << 11U) /* RX DMA start not accepted yet: request off */
 #define ERR_MASK (MDRV_UART_PSTAT_PE | MDRV_UART_PSTAT_FE | MDRV_UART_PSTAT_NE | \
                   MDRV_UART_PSTAT_ORE)
 
@@ -106,10 +108,13 @@ static inline bool deadline_passed(mdrv_timeout_t deadline, uint32_t timeout_ms)
 }
 
 /* Drive CR3.DMAT/DMAR from the current TX/RX DMA flags so changing one
- * direction never clobbers the request line of the opposite direction. */
+ * direction never clobbers the request line of the opposite direction.
+ * A DMA request is enabled only for an accepted transfer (NOREQ clear). */
 static inline void uart_dma_req_sync(uart_state_t *s) {
-    bool tx = (s->flags & (F_TX_ACTIVE | F_TX_DMA)) == (F_TX_ACTIVE | F_TX_DMA);
-    bool rx = (s->flags & (F_RX_ACTIVE | F_RX_DMA)) == (F_RX_ACTIVE | F_RX_DMA);
+    uint32_t txm = F_TX_ACTIVE | F_TX_DMA | F_TX_DMA_NOREQ;
+    uint32_t rxm = F_RX_ACTIVE | F_RX_DMA | F_RX_DMA_NOREQ;
+    bool tx = (s->flags & txm) == (F_TX_ACTIVE | F_TX_DMA);
+    bool rx = (s->flags & rxm) == (F_RX_ACTIVE | F_RX_DMA);
     mdrv_uart_port_dma_set(&s->ps, tx, rx);
 }
 
@@ -117,7 +122,8 @@ static inline void uart_dma_req_sync(uart_state_t *s) {
  * The caller emits the terminal event outside the critical section. */
 static inline bool tx_take_user(uart_state_t *s, mdrv_status_t status) {
     bool user = (s->flags & F_TX_USER) != 0U;
-    s->flags &= ~(uint32_t)(F_TX_ACTIVE | F_TX_USER | F_TX_WAITTC | F_TX_DMA | F_TX_ABORTING);
+    s->flags &= ~(uint32_t)(F_TX_ACTIVE | F_TX_USER | F_TX_WAITTC | F_TX_DMA |
+                             F_TX_ABORTING | F_TX_DMA_NOREQ);
     s->txst = status;
     s->txbuf = NULL;
     s->txlen = 0U;
@@ -129,7 +135,8 @@ static inline bool tx_take_user(uart_state_t *s, mdrv_status_t status) {
 
 static inline bool rx_take_user(uart_state_t *s, mdrv_status_t status) {
     bool user = (s->flags & F_RX_USER) != 0U;
-    s->flags &= ~(uint32_t)(F_RX_ACTIVE | F_RX_USER | F_RX_DMA | F_RX_ABORTING);
+    s->flags &= ~(uint32_t)(F_RX_ACTIVE | F_RX_USER | F_RX_DMA | F_RX_ABORTING |
+                             F_RX_DMA_NOREQ);
     s->rxst = status;
     s->rxbuf = NULL;
     s->rxlen = 0U;
