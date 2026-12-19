@@ -15,15 +15,11 @@
  *   src/port/h7/uart_v2.c   (USART v2: ISR/ICR/RDR/TDR, PRESC, FIFO disabled)
  *   src/port/<family>/irq_uart.c (strong vector glue)
  *
- * Resource ownership and IRQ dispatch (REQ-DRV-ARCH-003):
- *  - src/uart/uart.c keeps a fixed-size owner table (one slot per instance id
- *    1..8) of the mdrv_uart_t bound to each UART instance. It is the only
- *    shared mutable state of the UART driver; it is guarded by
- *    mdrv_crit_lock(), populated in mdrv_uart_init() and cleared in
- *    mdrv_uart_deinit(). All transfer state lives in the caller handle.
- *  - irq_uart.c calls mdrv_uart_irq_handler(id) (implemented in uart.c) which
- *    resolves the bound handle and runs the portable ISR state machine using
- *    the port functions below.
+ * Resource ownership and IRQ dispatch (REQ-DRV-ARCH-003, ADR-0015): the
+ * BSP-owned owner table lives in core/irq_bindings.h (storage in
+ * boards/common/irq_bindings.c). src/uart/uart.c binds/releases the owner
+ * pointer under a short mdrv_crit_lock(); irq_uart.c calls
+ * mdrv_uart_irq_handler(id), which resolves the owner handle.
  */
 #ifndef MDRV_UART_PORT_H
 #define MDRV_UART_PORT_H
@@ -52,9 +48,9 @@ typedef struct {
  * OVER16 only (OVER8=0); exact error |f_CK - baud*D|*50 <= baud*D;
  * H7 tries PRESC codes 0..11 in order. */
 typedef struct {
-    uint8_t presc_code;  /* H7 USART_PRESC.PRESCALER code 0..11; 0 on F1/F4 */
-    uint16_t brr;        /* USART_BRR value (BRR = D for OVER16) */
-    uint32_t actual_baud;/* floor(f_CK / (prescaler * brr)), display only */
+    uint8_t presc_code;   /* H7 USART_PRESC.PRESCALER code 0..11; 0 on F1/F4 */
+    uint16_t brr;         /* USART_BRR value (BRR = D for OVER16) */
+    uint32_t actual_baud; /* floor(f_CK / (prescaler * brr)), display only */
 } mdrv_uart_baud_t;
 
 /* Platform-neutral status flags returned by mdrv_uart_port_status(). */
@@ -63,7 +59,7 @@ typedef struct {
 #define MDRV_UART_PSTAT_TC   (1U << 2) /* TC: transmission complete */
 #define MDRV_UART_PSTAT_PE   (1U << 3) /* parity error */
 #define MDRV_UART_PSTAT_FE   (1U << 4) /* framing error */
-#define MDRV_UART_PSTAT_NE   (1U << 5) /* noise error (cleared, not mapped) */
+#define MDRV_UART_PSTAT_NE   (1U << 5) /* noise error (cleared, not a status) */
 #define MDRV_UART_PSTAT_ORE  (1U << 6) /* overrun error */
 #define MDRV_UART_PSTAT_IDLE (1U << 7) /* idle line detected */
 
@@ -74,10 +70,16 @@ typedef struct {
 /* True when id exists on the compiled family (caps.h enumerators). */
 bool mdrv_uart_port_id_valid(mdrv_uart_id_t id);
 
-/* True when the frame format is representable by the compiled family.
- * F1/F4 (v1): 8N1, 8E1, 8O1, 8N2, 7E1, 7O1, 9N1 (M+PCE encoding);
- *             7N1 and 9E1/9O1 have no hardware encoding -> false.
- * H7 (v2): also 7N1 via M1/M0; 9E1/9O1 -> false. */
+/* True when the frame format is representable by the compiled family and the
+ * byte-oriented public API:
+ * F1/F4 (v1): 8N1, 8E1, 8O1, 8N2, 7E1, 7O1.
+ *             7E1/7O1 use M=0 + PCE=1 (7 data bits + parity bit in 8-bit word).
+ *             7N1 has no v1 encoding: M=1 gives 9-bit frames and M=0 + PCE=0
+ *             gives 8 data bits -> false.
+ * H7 (v2): 8N1, 8E1, 8O1, 8N2, 7N1 (M[1:0]=10, PCE=0), 7E1, 7O1 (M[1:0]=10,
+ *             PCE=1 -> 7-bit data + parity per RM0433 Table 408).
+ * 9N1/9E1/9O1 require 9-bit words that the byte-oriented uint8_t API cannot
+ * represent without silent truncation -> false on all families. */
 bool mdrv_uart_port_format_supported(mdrv_uart_format_t fmt);
 
 /* Kernel/bus clock of the instance from board_periph_clock_hz(MDRV_PERIPH_UART,
@@ -119,8 +121,8 @@ uint32_t mdrv_uart_port_rx_get(mdrv_uart_port_state_t *ps);
 void mdrv_uart_port_tx_put(mdrv_uart_port_state_t *ps, uint32_t data);
 
 /* Clear the selected MDRV_UART_PSTAT_* error/idle/TC flags following the RM:
- * v1: SR read then DR read for PE/FE/NE/ORE/IDLE (clears all); SR write with
- *     TC=0 (rc_w0) for TC (RM0008 §27.6.1);
+ * v1: SR read then DR read for PE/FE/NE/ORE/IDLE; SR write with TC=0 (rc_w0)
+ *     for TC (RM0008 §27.6.1);
  * v2: write the matching bits to USART_ICR (write-1-to-clear, RM0433 §48.8.11).
  * Mask uses MDRV_UART_PSTAT_PE|FE|NE|ORE|IDLE|TC. */
 void mdrv_uart_port_clear_flags(mdrv_uart_port_state_t *ps, uint32_t mask);
@@ -130,37 +132,25 @@ void mdrv_uart_port_clear_flags(mdrv_uart_port_state_t *ps, uint32_t mask);
 uint32_t mdrv_uart_port_dma_addr(mdrv_uart_port_state_t *ps, mdrv_dir_t dir);
 
 /* Called once per iteration of a portable blocking IRQ/DMA wait loop.
- * Target backends: compiler barrier / no-op (real interrupts drive progress).
- * Host fakes: may raise mdrv_uart_irq_handler() (or a DMA IRQ) to simulate
+ * Target backends: no-op / compiler barrier (interrupts drive progress).
+ * Host fakes may raise mdrv_uart_irq_handler() (or a DMA IRQ) to simulate
  * completion deterministically. */
 void mdrv_uart_port_wait_poll(mdrv_uart_port_state_t *ps);
 
 /* ------------------------------------------------------------------------- */
-/* Shared helpers implemented in src/uart/uart.c                              */
+/* Shared helper implemented in src/uart/uart.c                               */
 /* ------------------------------------------------------------------------- */
 
 /* Pure integer baud computation (ADR-0013, docs/hw/timing-uart.md).
  * h7_prescaler selects the PRESC 0..11 search (H7) versus fixed /1 (F1/F4).
  * Returns MDRV_OK and fills *out, or MDRV_ERR_ARG (NULL out, baud 0, clock 0,
  * BRR out of 0x10..0xFFFF, or exact error > 2%). No register access; 100%
- * branch coverage target. Declared here so uart_v1/v2.c can use it (the only
- * periph header port backends may include). */
+ * branch coverage target. */
 mdrv_status_t mdrv_uart_baud_calc(uint32_t f_ck_hz, uint32_t baud, bool h7_prescaler,
                                   mdrv_uart_baud_t *out);
 
 /* Portable IRQ entry called by src/port/<family>/irq_uart.c strong handlers. */
 void mdrv_uart_irq_handler(mdrv_uart_id_t id);
-
-/* ------------------------------------------------------------------------- */
-/* Internal DMA coupling used by src/uart/uart.c                              */
-/* ------------------------------------------------------------------------- */
-
-/* Implemented in src/dma/dma.c. Declared here (identical prototype to
- * src/dma/dma_port.h) because check_layers.py forbids src/uart/ from
- * including src/dma/<periph>_port.h. Only referenced when MDRV_ENABLE_DMA != 0. */
-mdrv_status_t mdrv_dma_start_with_cb(mdrv_dma_t *d, mdrv_dma_dir_t dir, const void *mem,
-                                     uint32_t periph_addr, size_t count, mdrv_dma_cb_t cb,
-                                     void *ctx);
 
 /* MDRV_ENABLE_DMA defaults to 1 for host tests that compile uart.c directly
  * without A1's cross compile definitions (REQ-ARCH-DRV-002). */

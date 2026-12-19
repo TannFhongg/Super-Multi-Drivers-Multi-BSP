@@ -16,14 +16,12 @@
  *   src/port/<family>/dma_map_<family>.c  (f1 | f4 | h7)
  *   src/port/<family>/irq_dma.c           (strong vector glue)
  *
- * Resource ownership and IRQ dispatch (REQ-DRV-ARCH-003):
- *  - src/dma/dma.c keeps a fixed-size claim table (controller x channel/stream)
- *    of the mdrv_dma_t currently owning each hardware channel. It is the only
- *    shared mutable state of the DMA core; it is guarded by mdrv_crit_lock()
- *    and is populated in mdrv_dma_init() and cleared in mdrv_dma_deinit().
- *  - irq_dma.c calls mdrv_dma_irq_handler() (implemented in dma.c) with the
- *    controller and the raw channel/stream number. dma.c resolves the owning
- *    handle through the claim table and calls mdrv_dma_port_irq_ack().
+ * Resource ownership and IRQ dispatch (REQ-DRV-ARCH-003, ADR-0015): the BSP-owned owner tables live in core/irq_bindings.h (storage
+ * in boards/common/irq_bindings.c). src/dma/dma.c binds/releases the owner
+ * pointer under a short mdrv_crit_lock(); irq_dma.c calls
+ * mdrv_dma_irq_handler(ctrl, raw_channel), which resolves the owner handle.
+ * The internal mdrv_dma_start_with_cb()/mdrv_dma_transfer_t contract lives in
+ * core/dma_transfer.h (A1-supplied) and is not duplicated here.
  */
 #ifndef MDRV_DMA_PORT_H
 #define MDRV_DMA_PORT_H
@@ -69,48 +67,64 @@ mdrv_status_t mdrv_dma_port_validate(const mdrv_dma_config_t *cfg);
 
 /* Enable the controller bus clock (and reset pulse where the family has one),
  * copy the configuration into *ps and program the static channel selection
- * (F4 CHSEL, H7 DMAMUX1 request). Does not enable the channel. Returns
- * MDRV_OK, MDRV_ERR_ARG or MDRV_ERR_UNSUPPORTED. */
+ * (F4 CHSEL, H7 DMAMUX1 request, H7 TRBUFF bit 20 for USART/UART request
+ * lines per ES0392 2.20.4). Does not enable the channel. The backend may
+ * enable the NVIC line here and must tolerate a spurious IRQ before start
+ * (mdrv_dma_port_irq_ack() then returns false). Returns MDRV_OK,
+ * MDRV_ERR_ARG or MDRV_ERR_UNSUPPORTED. Must not disturb another active
+ * owner of the same controller (no controller-wide reset pulse if the
+ * controller is already enabled). */
 mdrv_status_t mdrv_dma_port_init(mdrv_dma_port_state_t *ps, const mdrv_dma_config_t *cfg);
 
 /* Disable the channel/NVIC IRQ, clear flags and gate the controller clock off
- * when no other claim remains. Safe on an uninitialised *ps (no-op). */
+ * (only when the last claimed channel of that controller is released; the
+ * portable core passes the remaining-owner count through
+ * mdrv_dma_port_release_clock() below instead). Safe on an uninitialised *ps. */
 void mdrv_dma_port_deinit(mdrv_dma_port_state_t *ps);
 
 /* Program direction, addresses, count and control bits, enable the NVIC line
  * and set the channel enable bit following the RM sequence (flags cleared
  * while disabled). F4 MEM2MEM on DMA1 returns MDRV_ERR_UNSUPPORTED
- * (RM0383 §9.3.6). Returns MDRV_OK, MDRV_ERR_ARG or MDRV_ERR_UNSUPPORTED;
- * on error the channel stays disabled. */
+ * (RM0383 §9.3.6); MEM2MEM with circular returns MDRV_ERR_UNSUPPORTED.
+ * Returns MDRV_OK, MDRV_ERR_ARG or MDRV_ERR_UNSUPPORTED; on error the
+ * channel stays disabled. */
 mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
                                   const void *mem, uint32_t periph_addr, uint32_t count);
 
-/* Disable the NVIC line for this channel and clear any pending IRQ (short,
- * safe inside a critical section; used to race-proof abort/deinit). */
+/* Mask the NVIC line for this channel and clear any pending IRQ. Short and
+ * safe inside a critical section; used to race-proof abort/deinit against a
+ * late IRQ. */
 void mdrv_dma_port_irq_disable(mdrv_dma_port_state_t *ps);
 
 /* Disable the channel following the RM sequence (clear EN, wait EN=0 bounded
- * by timeout_ms, clear all channel flags) and mask the NVIC line. Best effort:
- * a stuck EN bit ends the wait at timeout_ms. */
-void mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms);
+ * by timeout_ms, clear all channel flags) and mask the NVIC line. Returns
+ * MDRV_OK when the channel is disabled and flags were cleared, or
+ * MDRV_ERR_TIMEOUT when EN did not clear within timeout_ms (the caller must
+ * treat the channel as still active and must not reuse it). On timeout the
+ * NVIC line is masked and flags are still cleared best effort. */
+mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms);
 
-/* ISR-side flag inspection: reads the channel flags, clears the terminal
- * flags for this channel/stream (individual TC/HT/TE/DME/FE bits, never CGIF
- * while active on F1: ES096 §2.4.1) and returns:
- *   MDRV_EVENT_COMPLETE with *out_status = MDRV_OK on TC,
- *   MDRV_EVENT_ERROR    with *out_status = MDRV_ERR_DMA on TE/DME/FE,
- *   MDRV_EVENT_NONE     when no terminal flag is pending (spurious IRQ).
- * On circular mode the backend clears EN on completion so the channel does
- * not keep running after the single terminal event. Must not block. */
-mdrv_xfer_event_t mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status);
+/* ISR-side terminal flag inspection. Reads the channel/stream status flags,
+ * clears the terminal flags for this channel/stream (individual
+ * TC/HT/TE/DME/FE bits; on F1 never CGIF while the channel is active per
+ * ES096 §2.4.1) and returns:
+ *   false — no terminal event (spurious IRQ, or circular-mode wrap: the
+ *           backend clears TCIF/HTIF re-arm flags and keeps the channel
+ *           running, dma.h circular RX repeats on wrap);
+ *   true  — terminal event with *out_status = MDRV_OK on TC (non-circular) or
+ *           MDRV_ERR_DMA on TE/DME/FE. The backend disables the channel's
+ *           IRQ and clears EN when needed so no further terminal event fires.
+ * Must not block. */
+bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status);
 
 /* Called once per iteration of the portable blocking wait loops.
- * Target backends: compiler barrier / no-op (real interrupts drive progress).
- * Host fakes: may raise mdrv_dma_irq_handler() to simulate completion. */
+ * Target backends: no-op / compiler barrier (IPS drive progress). Host fakes
+ * may synchronously raise mdrv_dma_irq_handler(). */
 void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps);
 
 /* Cache maintenance (M7 D-cache via src/port/common/cache.h; no-op on M3/M4).
- * Called only by the portable core when MDRV_HAS_DCACHE is 1. */
+ * No handle argument: the portable core calls these only when
+ * MDRV_HAS_DCACHE is 1. Host fakes forward to mdrv_host_cache_*. */
 void mdrv_dma_port_cache_clean(const void *addr, size_t len);
 void mdrv_dma_port_cache_invalidate(const void *addr, size_t len);
 
@@ -120,22 +134,13 @@ void mdrv_dma_port_cache_invalidate(const void *addr, size_t len);
 bool mdrv_dma_port_map_uart(mdrv_uart_id_t id, mdrv_dir_t dir, mdrv_dma_route_t *out);
 
 /* ------------------------------------------------------------------------- */
-/* Portable entry points (implemented in src/dma/dma.c)                       */
+/* Portable entry point (implemented in src/dma/dma.c)                        */
 /* ------------------------------------------------------------------------- */
 
-/* Internal DMA start with a per-transfer completion callback override.
- * Used by peripheral drivers (src/uart/uart.c) bound to an already
- * initialised mdrv_dma_t. Same validation/status as mdrv_dma_start(); the
- * override cb/ctx (may be NULL) replaces cfg.cb for this transfer only.
- * Also declared in src/uart/uart_port.h because the layering checker forbids
- * src/uart/ from including src/dma/<periph>_port.h (REQ-DRV-ARCH-003). */
-mdrv_status_t mdrv_dma_start_with_cb(mdrv_dma_t *d, mdrv_dma_dir_t dir, const void *mem,
-                                     uint32_t periph_addr, size_t count, mdrv_dma_cb_t cb,
-                                     void *ctx);
-
 /* Portable IRQ entry called by src/port/<family>/irq_dma.c strong handlers.
- * Resolves the owner handle for (ctrl, channel) and dispatches the terminal
- * event; safe to call when no handle is bound. */
+ * Validates ctrl/raw channel, resolves the owner handle through the BSP
+ * owner table and dispatches the terminal event; safe to call with no owner
+ * bound (stale IRQ after deinit is a no-op). */
 void mdrv_dma_irq_handler(mdrv_dma_ctrl_t ctrl, uint8_t channel);
 
 #ifdef __cplusplus

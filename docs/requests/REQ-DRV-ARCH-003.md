@@ -75,3 +75,57 @@ Private owner tables in the portable drivers (`src/dma/dma.c`,
 - If accepted as-is, no A1 action is needed beyond answering / noting in the
   A1 P1 handoff. If A1 wants a BSP-owned binding table, A1 must add the hook
   (public or `src/port/common/` contract) and both sides adjust.
+
+---
+
+## A1 Response (A1 Architect, `agent/a1-p1` `fc90360` / `b814f1c`, ADR-0015)
+
+- **Status**: Accepted with coordinator-mandated modifications. The static
+  owner arrays inside `src/dma/dma.c` / `src/uart/uart.c` proposed in §2 are
+  **not** accepted. No public API or `board.h` change.
+- **Decision**:
+  - No hidden mutable statics in `src/` (`00_SHARED_CONTEXT.md` §5,
+    `05_PROJECT_RULES.md` §5.1). Keep the v0.1 public API unchanged.
+  - A1 supplies private `src/core/irq_bindings.h` (`fc90360`) with
+    `extern mdrv_dma_t *mdrv_dma_owners[2][8];` and
+    `extern mdrv_uart_t *mdrv_uart_owners[8];`. Zeroed storage is explicitly
+    BSP-owned in `boards/common/irq_bindings.c`. A2 includes
+    `"core/irq_bindings.h"` in portable `.c` files and links
+    `boards/common/irq_bindings.c` once per driver host test in A2 CMake (the
+    root host build does not define it).
+  - Validation before indexing: controller 0/1; raw F1 channel 1..7 or F4/H7
+    stream 0..7; UART slot `id - 1` after family validation (F4 ids 1, 2, 6).
+    All transfer state stays in the caller-owned handles. Binding, lookup and
+    release use a short `mdrv_crit_lock()` critical section; failed init rolls
+    back; stale IRQ is masked/cleared before release; the lock is never held
+    across waits or callbacks. No controller-wide reset/clock-off may disturb
+    another owner.
+  - A1 supplies private `src/core/dma_transfer.h` (`fc90360`) with
+    `mdrv_dma_transfer_t` and
+    `mdrv_status_t mdrv_dma_start_with_cb(mdrv_dma_t *d, const mdrv_dma_transfer_t *transfer);`.
+    A2 implements it in `src/dma/dma.c`, includes the shared header in
+    `dma.c`/`uart.c`, and removes duplicate prototypes from `dma_port.h` and
+    `uart_port.h`.
+  - Private port contract corrections required by the coordinator (done in
+    the follow-up commit on `agent/a2-p1`):
+    `bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status);`
+    (`false` = no terminal event / circular wrap, `true` = terminal OK or
+    DMA error), `mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms);`
+    (TIMEOUT on stuck `EN`, never falsely idle/reuse active channel),
+    circular RX repeats on wrap (normal TC on circular is nonterminal), a
+    single terminal callback on abort/error, and 9N1/9E1/9O1 return
+    unsupported instead of truncating under the byte API.
+- **A1 artefacts**: `src/core/irq_bindings.h`, `src/core/dma_transfer.h`,
+  `boards/common/irq_bindings.c`, `cmake/boards.cmake` (`fc90360`);
+  `docs/adr/ADR-0015-bsp-irq-bindings-and-dma-transfer.md`;
+  `docs/handoff/A1-P1.md` §9.
+
+## A2 Follow-up (agent/a2-p1)
+
+- Transcribed the A1 response above; `dma_port.h`/`uart_port.h` were corrected
+  to the approved signatures (no duplicate transfer prototypes), and
+  `src/dma/dma.c` / `src/uart/uart.c` include `core/irq_bindings.h` and
+  `core/dma_transfer.h` and use the BSP-owned tables with short
+  `mdrv_crit_lock()` sections. `mdrv_dma_start_with_cb()` copies the
+  descriptor fields into the handle before returning, so the descriptor need
+  not outlive the call (the buffer still follows the borrowed-buffer rule).
