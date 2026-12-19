@@ -3,9 +3,11 @@
  * (H7) behind uart_port.h. All transfer state lives in the caller-owned
  * mdrv_uart_t handle; the only shared mutable state is the BSP-owned owner
  * table in core/irq_bindings.h (boards/common/irq_bindings.c), updated under a
- * short mdrv_crit_lock(). Engine helpers live in uart_internal.h (included
- * here only) to keep each file within the 600-line limit. */
+ * short mdrv_crit_lock(). Engine helpers live in uart_internal.h and
+ * uart_engine.h (included here only) to keep each file within the 600-line
+ * limit. */
 #include "uart/uart_internal.h"
+#include "uart/uart_engine.h"
 
 /* Baud computation (ADR-0013): OVER16 only, exact <= 2 % error (see
  * docs/hw/timing-uart.md); H7 tries PRESC codes 0..11 in k_h7_presc order. */
@@ -44,24 +46,44 @@ static bool uart_id_slot(mdrv_uart_id_t id, uint32_t *slot) {
         return false;
     }
     uint32_t idx = (uint32_t)id - 1U;
-    if (idx >= MDRV_UART_MAX_INSTANCES) {
+    if (idx >= UART_OWNER_SLOTS) {
         return false;
     }
     *slot = idx;
     return true;
 }
 
+static bool uart_cfg_modes_ok(const mdrv_uart_config_t *cfg) {
+    bool ring_pair = (cfg->rx_ring == NULL) == (cfg->rx_ring_len == 0U);
+    if ((uint32_t)cfg->format > (uint32_t)MDRV_UART_FMT_9O1) {
+        return false;
+    }
+    if ((uint32_t)cfg->tx_mode > (uint32_t)MDRV_XFER_DMA) {
+        return false;
+    }
+    if ((uint32_t)cfg->rx_mode > (uint32_t)MDRV_XFER_DMA) {
+        return false;
+    }
+    return (cfg->baud != 0U) && ring_pair;
+}
+
+static bool uart_cfg_dma_ok(const mdrv_uart_config_t *cfg) {
+    bool tx_dma = (cfg->tx_mode == MDRV_XFER_DMA);
+    bool rx_dma = (cfg->rx_mode == MDRV_XFER_DMA);
+    if (tx_dma && (cfg->tx_dma == NULL)) {
+        return false;
+    }
+    if (rx_dma && (cfg->rx_dma == NULL)) {
+        return false;
+    }
+    if (tx_dma && rx_dma && (cfg->tx_dma == cfg->rx_dma)) {
+        return false;
+    }
+    return true;
+}
+
 static bool uart_cfg_valid(const mdrv_uart_config_t *cfg) {
-    if (((cfg->rx_ring == NULL) != (cfg->rx_ring_len == 0U)) || (cfg->baud == 0U) ||
-        ((uint32_t)cfg->format > (uint32_t)MDRV_UART_FMT_9O1) ||
-        ((uint32_t)cfg->tx_mode > (uint32_t)MDRV_XFER_DMA) ||
-        ((uint32_t)cfg->rx_mode > (uint32_t)MDRV_XFER_DMA)) {
-        return false;
-    }
-    if ((cfg->tx_mode == MDRV_XFER_DMA) && (cfg->tx_dma == NULL)) {
-        return false;
-    }
-    return (cfg->rx_mode != MDRV_XFER_DMA) || (cfg->rx_dma != NULL);
+    return uart_cfg_modes_ok(cfg) && uart_cfg_dma_ok(cfg);
 }
 
 static void uart_fill_state(uart_state_t *s, mdrv_uart_id_t id, const mdrv_uart_config_t *cfg) {
@@ -90,6 +112,11 @@ static bool uart_h7_presc(void) {
 
 static mdrv_status_t uart_init_validate(mdrv_uart_id_t id, const mdrv_uart_config_t *cfg,
                                         mdrv_uart_baud_t *baud) {
+#if !MDRV_ENABLE_DMA
+    if ((cfg->tx_mode == MDRV_XFER_DMA) || (cfg->rx_mode == MDRV_XFER_DMA)) {
+        return MDRV_ERR_UNSUPPORTED;
+    }
+#endif
     if (!mdrv_uart_port_format_supported(cfg->format)) {
         return MDRV_ERR_UNSUPPORTED;
     }
@@ -97,13 +124,38 @@ static mdrv_status_t uart_init_validate(mdrv_uart_id_t id, const mdrv_uart_confi
     return mdrv_uart_baud_calc(fck, cfg->baud, uart_h7_presc(), baud);
 }
 
+static mdrv_status_t uart_check_dma_route(const mdrv_uart_config_t *cfg, mdrv_uart_id_t id) {
+#if MDRV_ENABLE_DMA
+    if (cfg->tx_mode == MDRV_XFER_DMA) {
+        mdrv_status_t st = mdrv_dma_check_uart_route(cfg->tx_dma, id, MDRV_DIR_TX);
+        if (st != MDRV_OK) {
+            return st;
+        }
+    }
+    if (cfg->rx_mode == MDRV_XFER_DMA) {
+        mdrv_status_t st = mdrv_dma_check_uart_route(cfg->rx_dma, id, MDRV_DIR_RX);
+        if (st != MDRV_OK) {
+            return st;
+        }
+    }
+#else
+    (void)cfg;
+    (void)id;
+#endif
+    return MDRV_OK;
+}
+
 static mdrv_status_t uart_init_claim(mdrv_uart_t *u, mdrv_uart_id_t id,
-                                     const mdrv_uart_config_t *cfg, mdrv_uart_baud_t *baud) {
-    uint32_t slot = 0U;
-    if ((cfg == NULL) || !uart_cfg_valid(cfg) || !uart_id_slot(id, &slot)) {
+                                     const mdrv_uart_config_t *cfg, mdrv_uart_baud_t *baud,
+                                     uint32_t *slot) {
+    if ((cfg == NULL) || !uart_cfg_valid(cfg) || !uart_id_slot(id, slot)) {
         return MDRV_ERR_ARG;
     }
-    /* ADR-0003 precedence: ARG -> STATE -> BUSY -> UNSUPPORTED -> (clock ARG). */
+    mdrv_status_t st = uart_check_dma_route(cfg, id);
+    if (st != MDRV_OK) {
+        return st;
+    }
+    /* ADR-0003 precedence: ARG -> STATE -> BUSY -> UNSUPPORTED -> clock ARG. */
     uart_state_t s;
     mdrv_crit_key_t key;
     uget(u, &s, &key);
@@ -111,39 +163,39 @@ static mdrv_status_t uart_init_claim(mdrv_uart_t *u, mdrv_uart_id_t id,
         mdrv_crit_unlock(key);
         return MDRV_ERR_STATE;
     }
-    if (mdrv_uart_owners[slot] != NULL) {
+    if (mdrv_uart_owners[*slot] != NULL) {
         mdrv_crit_unlock(key);
         return MDRV_ERR_BUSY;
     }
+    (void)memset(u->priv, 0, sizeof(u->priv));
+    mdrv_uart_owners[*slot] = u;
     mdrv_crit_unlock(key);
-    mdrv_status_t st = uart_init_validate(id, cfg, baud);
+    st = uart_init_validate(id, cfg, baud);
     if (st != MDRV_OK) {
-        return st;
+        key = mdrv_crit_lock();
+        if (mdrv_uart_owners[*slot] == u) {
+            mdrv_uart_owners[*slot] = NULL;
+        }
+        mdrv_crit_unlock(key);
     }
-    key = mdrv_crit_lock();
-    bool claimed = (mdrv_uart_owners[slot] != NULL);
-    if (!claimed) {
-        mdrv_uart_owners[slot] = u;
-    }
-    mdrv_crit_unlock(key);
-    return claimed ? MDRV_ERR_BUSY : MDRV_OK;
+    return st;
 }
 
 mdrv_status_t mdrv_uart_init(mdrv_uart_t *u, mdrv_uart_id_t id, const mdrv_uart_config_t *cfg) {
     mdrv_uart_baud_t baud;
+    uint32_t slot = 0U;
     if ((u == NULL) || (cfg == NULL)) {
         return MDRV_ERR_ARG;
     }
-    mdrv_status_t st = uart_init_claim(u, id, cfg, &baud);
+    mdrv_status_t st = uart_init_claim(u, id, cfg, &baud, &slot);
     if (st != MDRV_OK) {
         return st;
     }
-    uint32_t slot = 0U;
-    (void)uart_id_slot(id, &slot);
     uart_state_t s;
     (void)memset(&s, 0, sizeof(s));
     st = mdrv_uart_port_init(&s.ps, id, cfg, &baud);
     if (st != MDRV_OK) {
+        mdrv_uart_port_deinit(&s.ps);
         mdrv_crit_key_t key = mdrv_crit_lock();
         if (mdrv_uart_owners[slot] == u) {
             mdrv_uart_owners[slot] = NULL;
@@ -162,31 +214,6 @@ mdrv_status_t mdrv_uart_init(mdrv_uart_t *u, mdrv_uart_id_t id, const mdrv_uart_
     return MDRV_OK;
 }
 
-static void uart_abort_dir(mdrv_uart_t *u, bool tx) {
-    uart_state_t s;
-    mdrv_crit_key_t key;
-    uget(u, &s, &key);
-    bool active = (s.flags & (tx ? F_TX_ACTIVE : F_RX_ACTIVE)) != 0U;
-    bool user = active && ((s.flags & (tx ? F_TX_USER : F_RX_USER)) != 0U);
-    mdrv_uart_cb_t cb = s.cb;
-    void *ctx = s.ctx;
-    mdrv_crit_unlock(key);
-    if (!active) {
-        return;
-    }
-    uart_force_stop(u, tx);
-    uget(u, &s, &key);
-    if (tx) {
-        s.txst = MDRV_ERR_ABORTED;
-    } else {
-        s.rxst = MDRV_ERR_ABORTED;
-    }
-    uput(u, &s, key);
-    if (user && (cb != NULL)) {
-        cb(u, MDRV_EVENT_ABORTED, MDRV_ERR_ABORTED, ctx);
-    }
-}
-
 mdrv_status_t mdrv_uart_deinit(mdrv_uart_t *u) {
     if (u == NULL) {
         return MDRV_ERR_ARG;
@@ -195,23 +222,33 @@ mdrv_status_t mdrv_uart_deinit(mdrv_uart_t *u) {
     mdrv_crit_key_t key;
     uget(u, &s, &key);
     bool valid = (s.magic == U_MAGIC);
+    uint32_t id = s.id;
     mdrv_crit_unlock(key);
     if (!valid) {
         return MDRV_OK; /* idempotent */
     }
-    uart_abort_dir(u, true);
-    uart_abort_dir(u, false);
+    mdrv_status_t st_tx = uart_abort_dir(u, true);
+    mdrv_status_t st_rx = uart_abort_dir(u, false);
+    if ((st_tx != MDRV_OK) || (st_rx != MDRV_OK)) {
+        return MDRV_ERR_TIMEOUT; /* hardware still active: slot/handle retained */
+    }
+    uget(u, &s, &key);
+    mdrv_uart_port_tx_irq_set(&s.ps, false, false);
+    mdrv_uart_port_rx_irq_set(&s.ps, false, false);
+    mdrv_uart_port_dma_set(&s.ps, false, false);
+    mdrv_uart_port_irq_enable(&s.ps, false);
+    mdrv_uart_port_clear_flags(&s.ps, ERR_MASK | MDRV_UART_PSTAT_TC);
+    mdrv_uart_port_state_t ps = s.ps;
+    uput(u, &s, key);
+    mdrv_uart_port_deinit(&ps);
     uint32_t slot = 0U;
-    if (uart_id_slot((mdrv_uart_id_t)s.id, &slot)) {
+    if (uart_id_slot((mdrv_uart_id_t)id, &slot)) {
         key = mdrv_crit_lock();
         if (mdrv_uart_owners[slot] == u) {
             mdrv_uart_owners[slot] = NULL;
         }
         mdrv_crit_unlock(key);
     }
-    mdrv_uart_port_tx_irq_set(&s.ps, false, false);
-    mdrv_uart_port_rx_irq_set(&s.ps, false, false);
-    mdrv_uart_port_deinit(&s.ps);
     key = mdrv_crit_lock();
     (void)memset(u->priv, 0, sizeof(u->priv));
     mdrv_crit_unlock(key);
@@ -247,7 +284,7 @@ static mdrv_status_t uart_run_wait(mdrv_uart_t *u, const uart_xfer_t *x, uint32_
     }
     mdrv_status_t st = dir_wait(u, x->tx, x->timeout_ms);
     if (st != MDRV_OK) {
-        uart_force_stop(u, x->tx);
+        (void)uart_force_stop(u, x->tx);
     }
     return st;
 }
@@ -317,13 +354,20 @@ mdrv_status_t mdrv_uart_abort(mdrv_uart_t *u, mdrv_dir_t dir) {
     if (!valid) {
         return MDRV_ERR_STATE;
     }
+    mdrv_status_t res = MDRV_OK;
     if (dir != MDRV_DIR_RX) {
-        uart_abort_dir(u, true);
+        mdrv_status_t st = uart_abort_dir(u, true);
+        if (st != MDRV_OK) {
+            res = st;
+        }
     }
     if (dir != MDRV_DIR_TX) {
-        uart_abort_dir(u, false);
+        mdrv_status_t st = uart_abort_dir(u, false);
+        if ((st != MDRV_OK) && (res == MDRV_OK)) {
+            res = st;
+        }
     }
-    return MDRV_OK;
+    return res;
 }
 
 size_t mdrv_uart_rx_ring_count(const mdrv_uart_t *u) {
@@ -383,6 +427,13 @@ bool mdrv_uart_is_busy(const mdrv_uart_t *u, mdrv_dir_t dir) {
     return tx || rx;
 }
 
+static bool uart_rx_irq_owned(uint32_t fl, uint32_t rxmode) {
+    if ((fl & F_RX_DMA) != 0U) {
+        return false;
+    }
+    return ((fl & F_RING_ON) != 0U) || (rxmode == (uint32_t)MDRV_XFER_IRQ);
+}
+
 void mdrv_uart_irq_handler(mdrv_uart_id_t id) {
     uint32_t slot = 0U;
     if (!uart_id_slot(id, &slot)) {
@@ -395,16 +446,22 @@ void mdrv_uart_irq_handler(mdrv_uart_id_t id) {
         return;
     }
     uart_state_t s;
-    mdrv_crit_key_t key2;
-    uget(u, &s, &key2);
-    uint32_t p = mdrv_uart_port_status(&s.ps);
+    key = mdrv_crit_lock();
+    (void)memcpy(&s, u->priv, sizeof(s));
+    if (s.magic != U_MAGIC) {
+        mdrv_crit_unlock(key);
+        return;
+    }
     uint32_t fl = s.flags;
-    mdrv_crit_unlock(key2);
-    if ((p & (MDRV_UART_PSTAT_RXNE | ERR_MASK)) != 0U) {
+    uint32_t p = mdrv_uart_port_status(&s.ps);
+    bool rx_owned = uart_rx_irq_owned(fl, s.rxmode);
+    mdrv_crit_unlock(key);
+    if (rx_owned && ((fl & F_RX_ABORTING) == 0U) &&
+        ((p & (MDRV_UART_PSTAT_RXNE | ERR_MASK)) != 0U)) {
         rx_isr(u);
     }
-    if (((p & (MDRV_UART_PSTAT_TC | MDRV_UART_PSTAT_TXE)) != 0U) &&
-        ((fl & (F_TX_ACTIVE | F_TX_WAITTC)) != 0U)) {
+    if (((fl & F_TX_ABORTING) == 0U) && ((fl & F_TX_ACTIVE) != 0U) &&
+        ((p & (MDRV_UART_PSTAT_TC | MDRV_UART_PSTAT_TXE)) != 0U)) {
         tx_isr(u);
     }
 }
