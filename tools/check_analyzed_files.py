@@ -12,10 +12,12 @@ import sys
 from pathlib import Path
 
 from _mdrv_common import (
+    CROSS_DEBUG_PRESETS,
     EXIT_ERROR,
     EXIT_FAIL,
     EXIT_OK,
     iter_repo_files,
+    resolve_preset_binary_dir,
     resolve_repo_root,
     to_posix_rel,
 )
@@ -73,14 +75,34 @@ def main(argv: list[str] | None = None) -> int:
         "--compile-db",
         action="append",
         type=Path,
-        required=True,
-        help="Path(s) to compile_commands.json",
+        default=[],
+        help="Path(s) to compile_commands.json (repeatable)",
+    )
+    parser.add_argument(
+        "--preset",
+        action="append",
+        default=[],
+        help="CMake configure preset(s) whose <binaryDir>/compile_commands.json to include",
+    )
+    parser.add_argument(
+        "--ci-presets",
+        action="store_true",
+        help="Resolve compile_commands.json for host-test plus bluepill/blackpill/h743 debug",
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
 
     root = resolve_repo_root(args.root)
-    code, details, total = check_analyzed_files(root, args.compile_db)
+    compile_dbs: list[Path] = list(args.compile_db)
+    selected_presets: list[str] = list(args.preset)
+    if args.ci_presets:
+        for preset_name in ("host-test", *CROSS_DEBUG_PRESETS):
+            if preset_name not in selected_presets:
+                selected_presets.append(preset_name)
+    for preset_name in selected_presets:
+        compile_dbs.append(resolve_preset_binary_dir(root, preset_name) / "compile_commands.json")
+
+    code, details, total = check_analyzed_files(root, compile_dbs)
     if code == EXIT_ERROR:
         for msg in details:
             print(f"error: {msg}", file=sys.stderr)

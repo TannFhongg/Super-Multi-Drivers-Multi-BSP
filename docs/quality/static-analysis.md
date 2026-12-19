@@ -61,10 +61,18 @@ unsupported compiler flags never fail or silently pass with warnings.
 - **cppcheck**: `--std=c11 --enable=warning,style,performance,portability --inconclusive
   --inline-suppr --error-exitcode=1 --suppressions-list=ci/cppcheck/suppressions.txt -i third_party`.
   Only `missingIncludeSystem` is listed globally in `ci/cppcheck/suppressions.txt`.
-- **GCC `-fanalyzer`**: executed on real object-producing host compilation builds
-  (`gcc -std=c11 -fanalyzer -Werror -c ...` / CMake `-DCMAKE_C_FLAGS="-fanalyzer -Werror"`,
-  not `-fsyntax-only`) covering `src/core/`, `src/<periph>/`, shimmed `src/port/`, and test
-  infrastructure.
+- **GCC `-fanalyzer`**: executed on real object-producing host builds
+  (`cmake -S . -B build/fanalyzer -G Ninja -DMDRV_BUILD_TESTS=ON -DMDRV_WERROR=ON -DCMAKE_C_FLAGS="-fanalyzer -Werror"`,
+  not `-fsyntax-only`) covering `src/core/`, `src/<periph>/`, shimmed `src/port/`, and host test
+  targets. Board startup vectors (`boards/*/startup.c`) contain intentional `for (;;)` halt loops
+  that trigger GCC `-Werror=analyzer-infinite-loop` on `arm-none-eabi-gcc`.
+- **Coverage completeness (`tools/check_analyzed_files.py`)**: host builds exclude firmware-only
+  `boards/*/*.c` and freestanding `src/core/libc_min.c`, so CI and `quality_gate.py`
+  (`--preset static-analysis` / `--preset ci` / `--ci-presets`) pass `host-test` plus all three
+  cross debug compile DBs (`bluepill-debug`, `blackpill-debug`, `h743-debug`).
+- **Clang-tidy (`tools/run_clang_tidy.py`)**: uses a Clang-configured host compile DB
+  (`build/static-clang`) in CI to avoid GCC-only warning/stack flags; accepts repeatable
+  `--compile-db` paths for multi-DB triage.
 - **MISRA compliance scope**: `clang-tidy` + `cppcheck` provide a **MISRA-like embedded subset**,
   NOT formal MISRA-C:2012/2023 certification; `mdrv` never claims formal MISRA compliance without
   a licensed rule-text audit.

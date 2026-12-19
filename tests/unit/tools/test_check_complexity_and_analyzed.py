@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from check_analyzed_files import check_analyzed_files
+from check_analyzed_files import main as analyzed_main
 from check_complexity import check_complexity
 
 
@@ -75,3 +76,74 @@ def test_analyzed_files_detects_missing_and_present_sources(fake_repo: Path) -> 
     code_ok, missing2, _ = check_analyzed_files(fake_repo, [db1, db2])
     assert code_ok == 0
     assert missing2 == []
+
+
+def test_analyzed_files_ci_presets_resolves_inherited_dirs(fake_repo: Path) -> None:
+    (fake_repo / "CMakePresets.json").write_text(
+        json.dumps(
+            {
+                "version": 6,
+                "configurePresets": [
+                    {
+                        "name": "base-cross",
+                        "hidden": True,
+                        "binaryDir": "${sourceDir}/custom-build/${presetName}",
+                    },
+                    {"name": "bluepill-debug", "inherits": "base-cross"},
+                    {"name": "blackpill-debug", "inherits": "base-cross"},
+                    {"name": "h743-debug", "inherits": "base-cross"},
+                    {
+                        "name": "host-test",
+                        "binaryDir": "${sourceDir}/custom-build/${presetName}",
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    srcs = [
+        fake_repo / "src" / "core" / "ringbuf.c",
+        fake_repo / "src" / "core" / "libc_min.c",
+        fake_repo / "boards" / "bluepill" / "board.c",
+        fake_repo / "boards" / "blackpill" / "board.c",
+        fake_repo / "boards" / "h743vit6" / "board.c",
+    ]
+    for src in srcs:
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_text("int f(void) { return 0; }\n", encoding="utf-8")
+
+    # Missing cross DB must fail with config error (2)
+    host_db = fake_repo / "custom-build" / "host-test" / "compile_commands.json"
+    host_db.parent.mkdir(parents=True, exist_ok=True)
+    host_db.write_text(
+        json.dumps([{"directory": str(fake_repo), "file": "src/core/ringbuf.c"}]),
+        encoding="utf-8",
+    )
+    assert analyzed_main(["--root", str(fake_repo), "--ci-presets"]) == 2
+
+    db_entries = {
+        "bluepill-debug": [
+            "src/core/ringbuf.c",
+            "src/core/libc_min.c",
+            "boards/bluepill/board.c",
+        ],
+        "blackpill-debug": [
+            "src/core/ringbuf.c",
+            "src/core/libc_min.c",
+            "boards/blackpill/board.c",
+        ],
+        "h743-debug": [
+            "src/core/ringbuf.c",
+            "src/core/libc_min.c",
+            "boards/h743vit6/board.c",
+        ],
+    }
+    for pname, files in db_entries.items():
+        dbp = fake_repo / "custom-build" / pname / "compile_commands.json"
+        dbp.parent.mkdir(parents=True, exist_ok=True)
+        dbp.write_text(
+            json.dumps([{"directory": str(fake_repo), "file": f} for f in files]),
+            encoding="utf-8",
+        )
+
+    assert analyzed_main(["--root", str(fake_repo), "--ci-presets"]) == 0
