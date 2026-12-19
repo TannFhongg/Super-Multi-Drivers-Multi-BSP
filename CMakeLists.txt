@@ -349,6 +349,8 @@ if(MDRV_CROSS_BUILD)
   target_compile_definitions(mdrv_board PUBLIC
     MDRV_FAMILY_${MDRV_FAMILY_UP}=1
     ${MDRV_BOARD_MCU}=1
+    # Lets board.c gate its SysTick deferred-DMA tick hook on the DMA option.
+    MDRV_ENABLE_DMA=$<BOOL:${MDRV_ENABLE_DMA}>
   )
   target_compile_options(mdrv_board PUBLIC ${MDRV_BOARD_CPU_FLAGS})
   # The board archive contains only startup/board code; firmware executables

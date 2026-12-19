@@ -76,6 +76,36 @@ extern mdrv_dma_t *mdrv_dma_owners[2][8];
  */
 extern mdrv_uart_t *mdrv_uart_owners[8];
 
+/**
+ * @brief BSP 1 ms SysTick service hook for deferred DMA completion.
+ *
+ * Called from each board's SysTick_Handler() once per 1 ms tick, after the
+ * millisecond tick counter has been incremented and only when the firmware is
+ * built with MDRV_ENABLE_DMA=1. Implemented by A2 in src/dma/dma.c (not by
+ * boards/); the BSP references it through an optional weak symbol so firmware
+ * links cleanly until the strong definition is present and a DMA-disabled
+ * build never references it.
+ *
+ * Contract for the implementation (ADR-0015 item 11, REQ-ARCH-DRV-003 §2.6):
+ * - Runs in ISR context (SysTick); must not wait, poll busy, or hold
+ *   mdrv_crit_lock() across hardware access or callbacks.
+ * - Services only transfers that the DMA port backends actually marked as
+ *   deferred (e.g. terminal flag observed while the channel/stream EN bit was
+ *   still set); never scans all hardware slots looking for idle channels.
+ * - Work per tick is bounded (a small fixed number of pending entries per
+ *   call); an unbounded scan or retry loop is not allowed.
+ * - Maintains exactly-once terminal notification per accepted async transfer.
+ * - Clears/cancels pending deferred work on abort, deinit and reuse so a
+ *   stale entry can never fire for a new transfer or a released handle.
+ * - May deliver the deferred terminal event through the existing portable
+ *   handler path once EN reads 0; never invokes user callbacks while holding a
+ *   critical section (the portable handler already drops the lock first).
+ * - No-op when no transfer is deferred.
+ *
+ * @note ISR-safe by contract; called only from the BSP tick ISR.
+ */
+void mdrv_dma_deferred_tick(void);
+
 MDRV_EXTERN_C_END
 
 #endif /* MDRV_CORE_IRQ_BINDINGS_H */

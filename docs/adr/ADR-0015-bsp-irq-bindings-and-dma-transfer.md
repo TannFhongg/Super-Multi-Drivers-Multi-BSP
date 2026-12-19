@@ -139,6 +139,55 @@ header instead of duplicated `*_port.h` prototypes.
       `MDRV_ERR_TIMEOUT` with the direction still active (see `include/mdrv/
       types.h` stop-timeout exception) and never invoke the user callback or
       emit ABORTED.
+11. **BSP 1 ms deferred-DMA completion tick hook (P1 integration blocker,
+    A7 `036cd02` F1 / H7 `7677f5f`)**: the F1 and H7 DMA backends may observe
+    a terminal flag while the channel/stream `EN` bit is still set and defer
+    the terminal event until `EN` reads 0 (so the buffer is never reported
+    free while hardware could still access it). An async transfer that never
+    calls `mdrv_dma_wait()` has no polling loop to drive that re-check, so
+    the event would never be delivered after `EN` clears. A1 provides a
+    single minimal private hook entry `void mdrv_dma_deferred_tick(void)`
+    declared in `src/core/irq_bindings.h`; each board's `SysTick_Handler()`
+    calls it once per 1 ms tick after incrementing `g_tick_ms`, gated by
+    `MDRV_ENABLE_DMA` (compile definition propagated to `mdrv_board` in the
+    root `CMakeLists.txt`). The BSP references it through an optional weak
+    symbol so firmware links cleanly with or without the A2 definition (the
+    call site tests for NULL) and a DMA-disabled build has no reference and
+    no code change in `SysTick_Handler()`. No public API, timebase or ABI
+    change; the tick increment is always preserved and happens before the
+    hook call.
+    - **A2 ownership**: implement the strong `mdrv_dma_deferred_tick()` in
+      `src/dma/dma.c` (never in `boards/`). The function runs in SysTick ISR
+      context and must not wait or poll hardware in a loop, must not hold
+      `mdrv_crit_lock()` across hardware access or callbacks, and must not
+      deliver user callbacks while a critical section is held (the portable
+      handler drops the lock before invoking the callback, as for normal IRQ
+      dispatch).
+    - **Mark only actually deferred transfers**: backend/port integration
+      records a pending marker only for a transfer whose terminal flag was
+      observed while it was not yet safe to report (EN still set); the tick
+      hook services only those marked entries (a small bounded per-tick
+      budget, e.g. a fixed maximum number of entries/retries). It must never
+      scan all hardware controller/channel slots looking for idle channels
+      and must never re-arm or reprogram a channel that is not marked
+      deferred. The tick hook is a no-op when nothing is deferred.
+    - **Exactly-once and cancellation**: the hook checks the deferred entry,
+      performs the bounded re-check (e.g. re-runs the port acknowledge/EN
+      check), and delivers the terminal event at most once per accepted async
+      transfer; if EN is still set it leaves the entry marked for a later
+      tick without emitting a callback. `abort`, `deinit`, failed-init
+      rollback and reuse of the handle/channel must clear any pending
+      deferred marker before releasing the slot or re-programming the
+      channel, so a stale tick entry can never fire for a later transfer or
+      a cleared handle. A deferred terminal event follows the same status
+      and event rules (COMPLETE/ERROR, ABORTED for cancel) and never
+      duplicates the IRQ/wait path.
+    - **Integration verification**: an async transfer without
+      `mdrv_dma_wait()` whose terminal flag arrives while EN is delayed must
+      receive the terminal event within a bounded number of SysTick ticks
+      after EN clears; a DMA-disabled firmware build must contain no
+      reference to the hook; a strong stub overriding the weak reference
+      must be called exactly once per tick.
 
 ## Consequences
 

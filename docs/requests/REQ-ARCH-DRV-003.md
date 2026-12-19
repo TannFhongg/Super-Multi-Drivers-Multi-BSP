@@ -206,6 +206,56 @@ A2 must align `src/dma/dma.c`, `src/uart/uart.c`/`uart_internal.h` and tests:
    (descriptor lifetime on stuck stop), ADR-0003, ADR-0015 (items 7-10),
    `docs/design/api-guidelines.md`, `docs/design/refactor-1.md`.
 
+### 2.6 Deferred DMA completion tick hook (A1 `src/core/irq_bindings.h` + `boards/*/board.c`)
+
+Context: F1 `036cd02` and H7 `7677f5f` defer a terminal event when the
+channel/stream `EN` bit is still set at IRQ time and report it only once
+`EN` reads 0. Async transfers without `mdrv_dma_wait()` currently never get
+that re-checked event. A1 provides the minimal BSP tick entry only (no driver
+work):
+
+- A1 added `void mdrv_dma_deferred_tick(void);` to the private
+  `src/core/irq_bindings.h` (declared strong for normal callers; BSP uses an
+  optional weak redeclaration so firmware links with or without the A2
+  definition). `boards/{bluepill,blackpill,h743vit6}/board.c` call it from
+  `SysTick_Handler()` once per 1 ms tick, after `g_tick_ms++`, only when
+  `MDRV_ENABLE_DMA=1` (the root `CMakeLists.txt` now passes
+  `MDRV_ENABLE_DMA` to `mdrv_board`). No public API/ABI/timebase change,
+  no work and no symbol reference when DMA is off.
+- **A2 must implement the strong `mdrv_dma_deferred_tick()` in
+  `src/dma/dma.c`** (with the approval of the coordinator's review). Contract:
+  1. Runs in SysTick ISR context. No waits, no busy polling loops, no
+     `mdrv_crit_lock()` held across hardware access or callbacks; user
+     callbacks never run under the critical section (dispatch through the
+     existing portable handler path that drops the lock before calling back).
+  2. Backend/port integration marks only transfers that are **actually
+     deferred** (terminal status observed while EN was still set and the
+     event could not yet be delivered). The tick hook services only those
+     marked entries with a small fixed per-tick bound; it must **never scan
+     hardware controller/channel slots looking for idle channels** and never
+     re-arm, re-program or "rescue" unmarked transfers.
+  3. Preserve exactly-once terminal notification per accepted async transfer:
+     the hook may check EN and deliver the pending terminal event once when
+     EN reads 0; while EN is still set it leaves the entry pending and emits
+     nothing. It must not duplicate events already delivered by the IRQ or
+     `mdrv_dma_wait()` path.
+  4. `abort`, `deinit`, failed-init rollback and channel/handle reuse must
+     clear/cancel the pending deferred marker (under the short critical
+     section, before releasing the owner slot or re-programming the channel)
+     so a stale tick entry cannot fire for a new transfer or cleared handle.
+  5. Completion/error mapping uses the same event/status rules as the IRQ
+     path (COMPLETE with `MDRV_OK`, ERROR with the mapped `MDRV_ERR_DMA`);
+     abort/deinit keep the ABORTED-once semantics of §2.5.
+  6. No-op when no transfer is deferred or DMA is disabled.
+- Verification expected from A2: async F1 TE/TC with delayed EN (the
+  coordinator `review_async_te` scenario) receives the terminal event within a
+  bounded number of ticks after EN clears without calling `mdrv_dma_wait()`;
+  no callback is delivered while EN is still set; H7 analogous wake; abort/
+  deinit with a pending deferred marker emits no stale/duplicate callback; a
+  strong stub in an isolated link is called exactly once per tick and a
+  firmware without the definition links with no unresolved symbol;
+  `MDRV_ENABLE_DMA=0` builds contain no reference.
+
 ## 3. What A2 must confirm when answering
 
 - All 8 coordinator scenarios + QA REQ-QA-DRV-003 §2/§3 items + A1 §2.1/§2.2
