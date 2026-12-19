@@ -88,6 +88,10 @@ typedef struct {
  * @return MDRV_OK, MDRV_ERR_ARG (NULL, bad baud/format, missing DMA handle, bad
  *         ring, clock not feasible), MDRV_ERR_STATE (already initialised),
  *         MDRV_ERR_UNSUPPORTED, MDRV_ERR_BUSY (DMA channel busy).
+ * @note v1.0 uses 16x oversampling (OVER8=0) on all families. Baud selection
+ *       follows docs/hw/timing-uart.md: the rounded divisor must be in range
+ *       and the exact baud error must be <= 2 %, otherwise MDRV_ERR_ARG is
+ *       returned before any register is accessed (ADR-0013).
  * @note task-safe, not ISR-safe, not reentrant.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_uart_init(mdrv_uart_t *u, mdrv_uart_id_t id,

@@ -86,7 +86,15 @@ schematic facts you have (on-board USB-UART bridge, header routing) and flag
 any conflict with the default pins. `board_pinmux()` already configures these
 pins on all three boards; P1 UART remains `UNTESTED-HW` until a HIL log exists.
 
-## 6. Impact
+## 6. UART timing decisions
+
+A1 resolved OQ-10 and OQ-11 in `ADR-0013`: UART v1.0 uses 16x oversampling
+(`OVER8 = 0`) on all families and rejects baud rates whose exact error exceeds
+2 % with `MDRV_ERR_ARG` before register access; H7 tries `PRESCALER` codes
+0..11 in order and picks the first in-range passing divisor. Please update
+`docs/hw/open-questions.md` / `timing-uart.md` to reference ADR-0013.
+
+## 7. Impact
 
 - No public API change; no change to P0 blink behavior (blink ELF still builds
   cleanly, now linked with `--whole-archive`).
