@@ -62,7 +62,19 @@ function(mdrv_add_board board target)
     message(FATAL_ERROR "mdrv_add_board: target mdrv::board is not defined")
   endif()
 
-  add_executable(${target} ${ARG_UNPARSED_ARGUMENTS})
+  get_filename_component(_mdrv_repo_root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/.." ABSOLUTE)
+  set(_mdrv_irq_bindings_src "${_mdrv_repo_root}/boards/common/irq_bindings.c")
+  if(NOT EXISTS "${_mdrv_irq_bindings_src}")
+    message(FATAL_ERROR "mdrv_add_board: missing BSP storage ${_mdrv_irq_bindings_src}")
+  endif()
+  # Zero-initialised IRQ owner storage (ADR-0015) is a direct executable
+  # source, not an archive member: libmdrv_board.a precedes the whole-archive
+  # mdrv link item, so a driver reference would not extract it from an archive
+  # searched earlier. Per-array sections let --gc-sections drop unused tables.
+  add_executable(${target} ${ARG_UNPARSED_ARGUMENTS} "${_mdrv_irq_bindings_src}")
+  set_source_files_properties("${_mdrv_irq_bindings_src}" PROPERTIES
+    COMPILE_OPTIONS "-ffunction-sections;-fdata-sections"
+  )
   set_target_properties(${target} PROPERTIES
     SUFFIX ".elf"
     LINK_DEPENDS "${MDRV_BOARD_LD_SCRIPT}"

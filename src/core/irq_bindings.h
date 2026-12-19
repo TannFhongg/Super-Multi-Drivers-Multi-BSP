@@ -1,0 +1,59 @@
+/**
+ * @file core/irq_bindings.h
+ * @brief Private BSP-owned owner-binding tables used by driver IRQ glue.
+ *
+ * The frozen v0.1 public API has no "register handle for interrupt" call:
+ * mdrv_dma_init()/mdrv_uart_init() are the only binding points. The IRQ glue
+ * in src/port/<family>/irq_*.c is entered with only the hardware instance, so
+ * portable drivers publish the currently bound caller-owned handle in these
+ * tables and the IRQ path looks it up.
+ *
+ * Ownership rules (ADR-0015):
+ * - Storage is explicitly owned by the BSP in boards/common/irq_bindings.c and
+ *   is zero-initialised (no owner). It is not defined by portable drivers and
+ *   never hidden as mutable static state under src/.
+ * - Firmware executables link boards/common/irq_bindings.c exactly once via
+ *   mdrv_add_board(); host driver tests link it exactly once from their A2
+ *   CMake target.
+ * - All transfer state stays in the caller-owned mdrv_dma_t / mdrv_uart_t
+ *   handle. These arrays hold only owner pointers.
+ * - Drivers must validate the family, controller and slot before indexing.
+ *   Updates and lookups use a short mdrv_crit_lock() critical section; the
+ *   lock is never held across hardware waits or callbacks. Failed init must
+ *   roll back and clear the slot; deinit masks/clears stale IRQ state before
+ *   releasing the slot.
+ *
+ * This is an internal header under src/core/, not part of the public API.
+ */
+#ifndef MDRV_CORE_IRQ_BINDINGS_H
+#define MDRV_CORE_IRQ_BINDINGS_H
+
+#include "mdrv/compiler.h"
+#include "mdrv/dma.h"
+#include "mdrv/uart.h"
+
+MDRV_EXTERN_C_BEGIN
+
+/**
+ * @brief DMA channel/stream owner slots (BSP storage, zero-initialised).
+ *
+ * First index is the DMA controller (`0` = DMA1, `1` = DMA2; F1 has only
+ * controller 0). Second index is the raw hardware slot: F1 fixed channel
+ * `1..7`, or F4/H7 stream `0..7`. F1 slot 0 is unused. A valid slot holds the
+ * mdrv_dma_t* whose mdrv_dma_init() claimed the resource, or NULL.
+ */
+extern mdrv_dma_t *mdrv_dma_owners[2][8];
+
+/**
+ * @brief UART instance owner slots (BSP storage, zero-initialised).
+ *
+ * Index is the validated UART instance id minus 1 (`0..7`: USART1..USART8).
+ * On F4 only ids 1, 2 and 6 exist (slots 0, 1 and 5); other slots stay NULL.
+ * A valid slot holds the mdrv_uart_t* whose mdrv_uart_init() bound the
+ * instance, or NULL.
+ */
+extern mdrv_uart_t *mdrv_uart_owners[8];
+
+MDRV_EXTERN_C_END
+
+#endif /* MDRV_CORE_IRQ_BINDINGS_H */
