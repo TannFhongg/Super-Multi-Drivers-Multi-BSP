@@ -69,7 +69,16 @@ peripheral; mark `PASS` / `N/A` (with reason) / `FAIL` (blocks freeze).
   - All 7 `MDRV_*_DEFAULT` macros instantiate cleanly in strict C11 and C++17 across F1/F4/H7 (verified in external scratch probes).
   - Layering, forbidden-construct, suppression, complexity, docs-links, and cross-compile symbol checks pass with 0 violations.
 - **Remaining gaps (honest accounting)**:
-  1. **Board assumptions**: ADR-0010 remains proposed pending confirmation of the physical boards, HSE and LEDs.
-  2. **No P1–P3 driver implementations yet**: Section B runtime semantics and `_Static_assert(sizeof(port_state) <= sizeof(priv))` cannot be executed until `src/{dma,uart,spi,i2c,can}/` and `src/port/<family>/` land in P1–P3.
+  1. **Board assumptions**: ADR-0010 was revised/accepted in P1 to record the
+     real H743 board as DevEBox (keeping the P0 clock/LED configuration);
+     DevEBox schematic verification (HSE, LED, USART1 routing) remains open
+     with A2 OQ-21.
+  2. **UART timing clarification (P1)**: ADR-0013 settles 16x oversampling and
+     the exact <= 2 % baud error rule; `uart.h` Doxygen updated without a
+     signature/ABI change. Runtime conformance still needs A2's P1 driver tests.
+  3. **No P1 driver code in this review**: Section B runtime semantics and
+     `_Static_assert(sizeof(port_state) <= sizeof(priv))` cannot be executed
+     until A2's `src/{dma,uart,...}` and `src/port/<family>/` land and are
+     cross-reviewed (deferred; see `docs/design/refactor-1.md`).
   3. **Automated A3 checks not yet covering `*_DEFAULT` or ABI layout**: `check_headers.py` only includes headers without macro instantiation (A3 scope), and `tests/static/abi/` automated `sizeof`/`alignof` tests are deferred to P1+ (`tests/static/abi/README.md`).
   4. **Tools/platforms absent in local run**: Clang / `clang-tidy` / `cppcheck` / `doxygen` / `lizard` / `gcovr`, Docker / remote GitHub CI, and hardware HIL (`UNTESTED-HW`).

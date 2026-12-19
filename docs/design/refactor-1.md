@@ -121,3 +121,4 @@ When `agent/a2-p1` and `agent/a3-p1` have commits:
   P0 (BluePill 1932 B, BlackPill 2488 B, H743 3376 B) because P1 driver sources
   are not yet present in this tree.
 - Host tests: 15/15 CTest pass (strict C11/C++17, `-Werror`).
+- `quality_gate.py --preset ci --json`: 37/37 steps passed (`exit_code=0`).
