@@ -164,7 +164,10 @@ static void test_fake_uart_loopback_errors_irq_and_stall(void) {
     mdrv_uart_port_tx_put(&g_uart_ps, 0x55U);
     MDRV_TEST_ASSERT_TRUE((mdrv_uart_port_status(&g_uart_ps) & MDRV_UART_PSTAT_TC) != 0U);
 
+    mdrv_host_hooks_reset();
     mdrv_uart_port_irq_enable(&g_uart_ps, false);
+    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_host_hooks_op_count(MDRV_HOST_HOOK_NVIC_DISABLE_IRQ));
+    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_host_hooks_op_count(MDRV_HOST_HOOK_NVIC_CLEAR_PENDING));
     mdrv_fake_uart_tx_clear(MDRV_UART1);
     MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_get_stats(MDRV_UART1, &st));
     MDRV_TEST_ASSERT_EQ_SIZE(0U, st.tx_count);

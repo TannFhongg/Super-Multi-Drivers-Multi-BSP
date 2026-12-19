@@ -400,6 +400,7 @@ void mdrv_uart_port_irq_enable(mdrv_uart_port_state_t *ps, bool enable) {
         mdrv_host_nvic_enable_irq(fake_uart_irqn(id));
     } else {
         mdrv_host_nvic_disable_irq(fake_uart_irqn(id));
+        mdrv_host_nvic_clear_pending(fake_uart_irqn(id));
     }
 }
 
