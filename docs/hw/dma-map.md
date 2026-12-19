@@ -215,7 +215,10 @@ Encoded in `src/port/<family>/dma_map_<family>.c` (UART routes) and
   79/80, 81/82 RX/TX (RM0433 Table 124). Conflict = same `(ctrl, stream)`; the
   request line is per-source and any free stream can take it. `DMA_SxCR.TRBUFF`
   (bit 20) set for USART/UART lines (ES0392 §2.20.4).
-- All three backends program direct mode (F4/H7 FCR `DMDIS=1`) and use only the
-  configured width (8/16/32-bit) with memory increment; peripheral increment off
-  except MEM2MEM (source address in `CPAR`/`PAR`, peripheral increment on). The `dma_mem2mem` example uses F1 DMA1 ch1, F4 DMA2
-  stream 0, H7 DMA1 stream 0 (request 0 = no request).
+- FCR mode: F4/H7 program direct mode for peripheral transfers (FCR `DMDIS=0`,
+  `FTH=01` half-full threshold) and FIFO mode for supported `MEM2MEM` (`DMDIS=1`;
+  direct mode is forbidden in MEM2MEM, RM0383 §9.3.6/§9.5.10, RM0433 §15.3.8/§15.5.10);
+  F1 channels have no such FCR setting. All backends use only the configured width
+  (8/16/32-bit) with memory increment; peripheral increment off except MEM2MEM
+  (source address in `CPAR`/`PAR`, peripheral increment on). The `dma_mem2mem` example
+  uses F1 DMA1 ch1, F4 DMA2 stream 0, H7 DMA1 stream 0 (request 0 = no request).
