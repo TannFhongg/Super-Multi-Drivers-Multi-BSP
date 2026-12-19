@@ -91,8 +91,13 @@ function(mdrv_add_board board target)
     "-Wl,--whole-archive"
     mdrv::mdrv
     "-Wl,--no-whole-archive"
+    mdrv::core
     mdrv_warnings
     ${ARG_EXTRA_LIBS}
+    # Freestanding firmware links with -nostdlib and has no newlib. GCC emits
+    # calls to libgcc helpers (e.g. __aeabi_uldivmod for uint64_t division);
+    # link GNU libgcc last, outside --whole-archive and after mdrv/mdrv_core.
+    gcc
   )
 
   add_custom_command(TARGET ${target} POST_BUILD

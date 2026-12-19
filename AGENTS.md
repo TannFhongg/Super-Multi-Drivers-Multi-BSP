@@ -144,4 +144,6 @@ boards/<b>/ ──► include/mdrv/board.h + src/port/common + CMSIS of that fam
 - ADR-0007: generated per-family `mdrv/caps.h` (no generic header).
 - ADR-0010: board identity assumptions (HSE crystals, LEDs, DevEBox H743 board).
 - ADR-0012: firmware linking (whole-archive `mdrv` for strong IRQ handlers).
+- ADR-0013: UART v1.0 OVER16-only and exact 2 % baud error contract.
+- ADR-0014: GNU libgcc compiler runtime linked last in firmware (no newlib).
 - ADR-0011: H743 kernel clock selections.
