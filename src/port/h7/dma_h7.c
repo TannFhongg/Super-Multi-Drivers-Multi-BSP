@@ -1,0 +1,367 @@
+/* dma_h7.c â DMA1/DMA2 stream backend for STM32H743 with DMAMUX1.
+ *
+ * The stream register layout matches F4 (LISR/HISR/LIFCR/HIFCR, SxCR, SxNDTR,
+ * SxPAR, SxM0AR, SxFCR). Differences from F4:
+ *  - Stream request selection is done by DMAMUX1_CxCR (x = 0..7 for DMA1,
+ *    8..15 for DMA2): DMAREQ_ID[6:0] = cfg.request (RM0433 §17.3.2,
+ *    Table 124; 0 = no request for MEM2MEM, valid lines 1..115).
+ *  - There is no SxCR.CHSEL field; DMAMUX1 is clocked with DMA1EN/DMA2EN
+ *    (RM0433 §8.7.41).
+ *  - ES0392 Rev 16 §2.20.4 (USART DMA stream lock, Rev X/T/V/4/5/6): bit 20
+ *    of DMA_SxCR (reserved "alternative peripheral DMA channel protocol",
+ *    CMSIS name DMA_SxCR_TRBUFF) must be set on streams serving a USART/UART
+ *    request line (DMAMUX1 lines 41-46, 63-66, 71-72, 79-82; RM0433 Table 124).
+ *  - Buffer checks/cache maintenance are delegated to board_dma_addr_ok and
+ *    cache.h through mdrv_dma_buf_check/mdrv_dma_cache_*; DTCM/ITCM are
+ *    unreachable by DMA1/2 (RM0433 §2.1.6) and rejected by the board hook.
+ *
+ * Sources: RM0433 Rev 9 §15.3 (DMA), §15.5 (registers), §17.3.2 Table 124
+ * (DMAMUX1), §17.6.1 (DMAMUX_CxCR), §2.1.6 and Table 3 (memory reachability),
+ * §2.4 (D2 domain SRAM), ES0392 Rev 16 §2.20.4.
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "dma/dma_port.h"
+#include "mdrv/board.h"
+#include "mdrv/caps.h"
+#include "mdrv/dma.h"
+#include "cache.h"
+#include "nvic.h"
+#include "port/common/reg.h"
+#include "port/common/rcc_periph.h"
+
+_Static_assert(offsetof(DMA_Stream_TypeDef, CR) == 0x00U, "DMA_SxCR offset");
+_Static_assert(offsetof(DMA_Stream_TypeDef, NDTR) == 0x04U, "DMA_SxNDTR offset");
+_Static_assert(offsetof(DMA_Stream_TypeDef, PAR) == 0x08U, "DMA_SxPAR offset");
+_Static_assert(offsetof(DMA_Stream_TypeDef, M0AR) == 0x0CU, "DMA_SxM0AR offset");
+_Static_assert(offsetof(DMA_Stream_TypeDef, FCR) == 0x14U, "DMA_SxFCR offset");
+_Static_assert(offsetof(DMA_TypeDef, LISR) == 0x00U, "DMA_LISR offset");
+_Static_assert(offsetof(DMA_TypeDef, HISR) == 0x04U, "DMA_HISR offset");
+_Static_assert(offsetof(DMA_TypeDef, LIFCR) == 0x08U, "DMA_LIFCR offset");
+_Static_assert(offsetof(DMA_TypeDef, HIFCR) == 0x0CU, "DMA_HIFCR offset");
+
+enum { PS_MAGIC = 0, PS_CTRL, PS_STREAM, PS_CFG, PS_FLAGS, PS_WORDS_USED };
+
+#define PS_MAGIC_VALUE 0x4837444DU /* "H7DM" */
+#define CFG_CIRC_BIT (1UL << 0U)
+#define CFG_WIDTH_SHIFT 1U
+#define CFG_PRIO_SHIFT 3U
+#define CFG_REQ_SHIFT 5U
+#define CFG_WIDTH_MASK 0x3UL
+#define CFG_PRIO_MASK 0x3UL
+#define CFG_REQ_MASK 0x7FUL
+#define FLAG_STARTED (1UL << 0U)
+
+#define FLAG_FEIF  (1UL << 0U)
+#define FLAG_DMEIF (1UL << 2U)
+#define FLAG_TEIF  (1UL << 3U)
+#define FLAG_HTIF  (1UL << 4U)
+#define FLAG_TCIF  (1UL << 5U)
+#define FLAG_CLEAR_ALL (FLAG_FEIF | FLAG_DMEIF | FLAG_TEIF | FLAG_HTIF | FLAG_TCIF)
+
+static uint32_t stream_shift(uint32_t s) {
+    switch (s & 3U) {
+    case 0U:
+        return 0U;
+    case 1U:
+        return 6U;
+    case 2U:
+        return 16U;
+    default:
+        return 22U;
+    }
+}
+
+static uintptr_t ctrl_base(uint32_t ci) {
+    return (ci == 0U) ? (uintptr_t)DMA1_BASE : (uintptr_t)DMA2_BASE;
+}
+
+static volatile uint32_t *ctrl_reg(uint32_t ci, size_t off) {
+    return (volatile uint32_t *)(ctrl_base(ci) + (uintptr_t)off);
+}
+
+static uintptr_t stream_base(uint32_t ci, uint32_t s) {
+    return ctrl_base(ci) + 0x10U + ((uintptr_t)s * 0x18U);
+}
+
+static volatile uint32_t *st_reg(uint32_t ci, uint32_t s, size_t off) {
+    return (volatile uint32_t *)(stream_base(ci, s) + (uintptr_t)off);
+}
+
+/* DMAMUX1 channel register: x = 8*ci + s (RM0433 §17.3.2). */
+static volatile uint32_t *mux_reg(uint32_t ci, uint32_t s) {
+    return (volatile uint32_t *)((uintptr_t)DMAMUX1_BASE +
+                                 ((uintptr_t)((ci * 8U) + s) * 4U));
+}
+
+static const uint8_t k_dma1_irqn[8] = {
+    (uint8_t)DMA1_Stream0_IRQn, (uint8_t)DMA1_Stream1_IRQn, (uint8_t)DMA1_Stream2_IRQn,
+    (uint8_t)DMA1_Stream3_IRQn, (uint8_t)DMA1_Stream4_IRQn, (uint8_t)DMA1_Stream5_IRQn,
+    (uint8_t)DMA1_Stream6_IRQn, (uint8_t)DMA1_Stream7_IRQn,
+};
+static const uint8_t k_dma2_irqn[8] = {
+    (uint8_t)DMA2_Stream0_IRQn, (uint8_t)DMA2_Stream1_IRQn, (uint8_t)DMA2_Stream2_IRQn,
+    (uint8_t)DMA2_Stream3_IRQn, (uint8_t)DMA2_Stream4_IRQn, (uint8_t)DMA2_Stream5_IRQn,
+    (uint8_t)DMA2_Stream6_IRQn, (uint8_t)DMA2_Stream7_IRQn,
+};
+
+static uint32_t stream_irqn(uint32_t ci, uint32_t s) {
+    return (uint32_t)((ci == 0U) ? k_dma1_irqn[s] : k_dma2_irqn[s]);
+}
+
+static bool ps_decode(const mdrv_dma_port_state_t *ps, uint32_t *ci, uint32_t *s) {
+    if ((ps == NULL) || (ps->words[PS_MAGIC] != PS_MAGIC_VALUE)) {
+        return false;
+    }
+    uint32_t c = ps->words[PS_CTRL];
+    uint32_t st = ps->words[PS_STREAM];
+    if ((c >= (uint32_t)MDRV_DMA_MAX_CONTROLLERS) || (st > 7U)) {
+        return false;
+    }
+    *ci = c;
+    *s = st;
+    return true;
+}
+
+static uint32_t cfg_width(uint32_t cfg) {
+    return (cfg >> CFG_WIDTH_SHIFT) & CFG_WIDTH_MASK;
+}
+
+static uint32_t width_bytes(uint32_t width) {
+    if (width == (uint32_t)MDRV_DMA_WIDTH_16) {
+        return 2U;
+    }
+    if (width == (uint32_t)MDRV_DMA_WIDTH_32) {
+        return 4U;
+    }
+    return 1U;
+}
+
+static volatile uint32_t *status_reg(uint32_t ci, uint32_t s) {
+    return ctrl_reg(ci, (s < 4U) ? offsetof(DMA_TypeDef, LISR) : offsetof(DMA_TypeDef, HISR));
+}
+
+static volatile uint32_t *clear_reg(uint32_t ci, uint32_t s) {
+    return ctrl_reg(ci, (s < 4U) ? offsetof(DMA_TypeDef, LIFCR) : offsetof(DMA_TypeDef, HIFCR));
+}
+
+static void clear_stream_flags(uint32_t ci, uint32_t s) {
+    reg_write32(clear_reg(ci, s), FLAG_CLEAR_ALL << stream_shift(s));
+}
+
+static void mask_irq(uint32_t ci, uint32_t s) {
+    nvic_disable_irq(stream_irqn(ci, s));
+    nvic_clear_pending(stream_irqn(ci, s));
+}
+
+static rcc_periph_t rcc_for_ctrl(uint32_t ci) {
+    return (ci == 0U) ? RCC_PERIPH_DMA1 : RCC_PERIPH_DMA2;
+}
+
+/* RM0433 Table 124: USART/UART request lines (not contiguous). */
+static bool is_uart_request(uint32_t req) {
+    return ((req >= 41U) && (req <= 46U)) || ((req >= 63U) && (req <= 66U)) ||
+           ((req >= 71U) && (req <= 72U)) || ((req >= 79U) && (req <= 82U));
+}
+
+mdrv_status_t mdrv_dma_port_validate(const mdrv_dma_config_t *cfg) {
+    if (cfg == NULL) {
+        return MDRV_ERR_ARG;
+    }
+    if ((uint32_t)cfg->ctrl >= (uint32_t)MDRV_DMA_MAX_CONTROLLERS) {
+        return MDRV_ERR_ARG;
+    }
+    /* Stream 0..7; DMAMUX1 request lines are 1..115 (0 = no request; 116..127
+     * are Reserved in RM0433 Table 124). */
+    if ((cfg->channel > 7U) || (cfg->request > 115U)) {
+        return MDRV_ERR_ARG;
+    }
+    if (((uint32_t)cfg->width > (uint32_t)MDRV_DMA_WIDTH_32) ||
+        ((uint32_t)cfg->priority > (uint32_t)MDRV_DMA_PRIO_VERY_HIGH)) {
+        return MDRV_ERR_ARG;
+    }
+    return MDRV_OK;
+}
+
+mdrv_status_t mdrv_dma_port_init(mdrv_dma_port_state_t *ps, const mdrv_dma_config_t *cfg) {
+    if ((ps == NULL) || (cfg == NULL)) {
+        return MDRV_ERR_ARG;
+    }
+    mdrv_status_t st = mdrv_dma_port_validate(cfg);
+    if (st != MDRV_OK) {
+        return st;
+    }
+    uint32_t ci = (uint32_t)cfg->ctrl;
+    uint32_t s = cfg->channel;
+    if (!rcc_periph_enable(rcc_for_ctrl(ci))) {
+        return MDRV_ERR_ARG;
+    }
+    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
+    reg_clear_bits32(cr, DMA_SxCR_EN);
+    clear_stream_flags(ci, s);
+    /* Direct mode (DMDIS=1), FTH=01 as reset; avoids FIFO burst constraints. */
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, FCR)),
+                DMA_SxFCR_DMDIS | DMA_SxFCR_FTH_0);
+    /* DMAMUX1 request selection: DMAREQ_ID only, synchronisation disabled
+     * (RM0433 §17.6.1: SOIE/EGE/SE/SPOL/NBREQ/SYNC_ID kept 0). */
+    reg_write32(mux_reg(ci, s), (uint32_t)cfg->request & DMAMUX_CxCR_DMAREQ_ID_Msk);
+    reg_write32(cr, 0U);
+    (void)memset(ps, 0, sizeof(*ps));
+    ps->words[PS_MAGIC] = PS_MAGIC_VALUE;
+    ps->words[PS_CTRL] = ci;
+    ps->words[PS_STREAM] = s;
+    ps->words[PS_CFG] = (cfg->circular ? CFG_CIRC_BIT : 0U) |
+                        (((uint32_t)cfg->width & CFG_WIDTH_MASK) << CFG_WIDTH_SHIFT) |
+                        (((uint32_t)cfg->priority & CFG_PRIO_MASK) << CFG_PRIO_SHIFT) |
+                        (((uint32_t)cfg->request & CFG_REQ_MASK) << CFG_REQ_SHIFT);
+    ps->words[PS_FLAGS] = 0U;
+    return MDRV_OK;
+}
+
+void mdrv_dma_port_deinit(mdrv_dma_port_state_t *ps) {
+    uint32_t ci = 0U;
+    uint32_t s = 0U;
+    if (ps_decode(ps, &ci, &s)) {
+        mask_irq(ci, s);
+        reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), 0U);
+        reg_write32(mux_reg(ci, s), 0U);
+        clear_stream_flags(ci, s);
+    }
+    if (ps != NULL) {
+        (void)memset(ps, 0, sizeof(*ps));
+    }
+}
+
+static uint32_t cr_value(uint32_t cfg, mdrv_dma_dir_t dir, bool circular, uint32_t req) {
+    uint32_t w = cfg_width(cfg);
+    uint32_t prio = (cfg >> CFG_PRIO_SHIFT) & CFG_PRIO_MASK;
+    uint32_t value = ((prio << DMA_SxCR_PL_Pos) | (w << DMA_SxCR_PSIZE_Pos) |
+                      (w << DMA_SxCR_MSIZE_Pos) | DMA_SxCR_MINC | DMA_SxCR_TCIE |
+                      DMA_SxCR_TEIE | DMA_SxCR_DMEIE);
+    if (dir == MDRV_DMA_MEM2PERIPH) {
+        value |= DMA_SxCR_DIR_0;
+    } else if (dir == MDRV_DMA_MEM2MEM) {
+        value |= DMA_SxCR_DIR_1 | DMA_SxCR_PINC;
+    } else {
+        /* PERIPH2MEM: DIR = 00. */
+    }
+    if (circular) {
+        value |= DMA_SxCR_CIRC;
+    }
+    /* ES0392 Rev 16 §2.20.4: set reserved bit 20 (CMSIS DMA_SxCR_TRBUFF) on
+     * streams serving USART/UART request lines to avoid stream lock-up. */
+    if (is_uart_request(req)) {
+        value |= DMA_SxCR_TRBUFF;
+    }
+    return value;
+}
+
+static mdrv_status_t start_check(uint32_t cfg, mdrv_dma_dir_t dir, const void *mem,
+                                 uint32_t periph_addr, uint32_t count) {
+    if ((mem == NULL) || (count == 0U) || (count > 0xFFFFU) ||
+        ((uint32_t)dir > (uint32_t)MDRV_DMA_MEM2MEM)) {
+        return MDRV_ERR_ARG;
+    }
+    if ((dir == MDRV_DMA_MEM2MEM) && ((cfg & CFG_CIRC_BIT) != 0U)) {
+        return MDRV_ERR_UNSUPPORTED; /* RM0433 §15.3.8: MEM2MEM, no circular */
+    }
+    uint32_t wb = width_bytes(cfg_width(cfg));
+    return ((((uintptr_t)mem % wb) != 0U) || ((periph_addr % wb) != 0U)) ? MDRV_ERR_ARG : MDRV_OK;
+}
+
+mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
+                                  const void *mem, uint32_t periph_addr, uint32_t count) {
+    uint32_t ci = 0U;
+    uint32_t s = 0U;
+    if (!ps_decode(ps, &ci, &s)) {
+        return MDRV_ERR_ARG;
+    }
+    uint32_t cfg = ps->words[PS_CFG];
+    mdrv_status_t chk = start_check(cfg, dir, mem, periph_addr, count);
+    if (chk != MDRV_OK) {
+        return chk;
+    }
+    bool circular = (cfg & CFG_CIRC_BIT) != 0U;
+    uint32_t req = (cfg >> CFG_REQ_SHIFT) & CFG_REQ_MASK;
+    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
+    reg_clear_bits32(cr, DMA_SxCR_EN);
+    clear_stream_flags(ci, s);
+    reg_write32(mux_reg(ci, s), req);
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, PAR)), periph_addr);
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, M0AR)), (uint32_t)(uintptr_t)mem);
+    reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, NDTR)), count);
+    reg_write32(cr, cr_value(cfg, dir, circular, req));
+    nvic_enable_irq(stream_irqn(ci, s));
+    ps->words[PS_FLAGS] |= FLAG_STARTED;
+    reg_set_bits32(cr, DMA_SxCR_EN);
+    return MDRV_OK;
+}
+
+void mdrv_dma_port_irq_disable(mdrv_dma_port_state_t *ps) {
+    uint32_t ci = 0U;
+    uint32_t s = 0U;
+    if (ps_decode(ps, &ci, &s)) {
+        mask_irq(ci, s);
+    }
+}
+
+mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms) {
+    uint32_t ci = 0U;
+    uint32_t s = 0U;
+    if (!ps_decode(ps, &ci, &s)) {
+        return MDRV_OK;
+    }
+    mask_irq(ci, s);
+    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
+    /* RM0433 §15.3.17 / §15.5.5: clear EN and wait until EN reads 0 before
+     * clearing flags (bounded by timeout_ms). */
+    reg_clear_bits32(cr, DMA_SxCR_EN);
+    uint8_t cleared = reg_wait_bits32(cr, DMA_SxCR_EN, 0U, timeout_ms, board_tick_ms);
+    clear_stream_flags(ci, s);
+    return (cleared != 0U) ? MDRV_OK : MDRV_ERR_TIMEOUT;
+}
+
+bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status) {
+    uint32_t ci = 0U;
+    uint32_t s = 0U;
+    if ((out_status == NULL) || !ps_decode(ps, &ci, &s)) {
+        return false;
+    }
+    uint32_t shift = stream_shift(s);
+    uint32_t flags = reg_read32(status_reg(ci, s)) >> shift;
+    if ((flags & (FLAG_TEIF | FLAG_DMEIF | FLAG_FEIF)) != 0U) {
+        mask_irq(ci, s);
+        reg_clear_bits32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), DMA_SxCR_EN);
+        clear_stream_flags(ci, s);
+        *out_status = MDRV_ERR_DMA;
+        return true;
+    }
+    if ((flags & FLAG_TCIF) == 0U) {
+        if ((flags & FLAG_HTIF) != 0U) {
+            reg_write32(clear_reg(ci, s), FLAG_HTIF << shift);
+        }
+        return false;
+    }
+    if ((ps->words[PS_CFG] & CFG_CIRC_BIT) != 0U) {
+        clear_stream_flags(ci, s);
+        return false;
+    }
+    mask_irq(ci, s);
+    clear_stream_flags(ci, s);
+    *out_status = MDRV_OK;
+    return true;
+}
+
+void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps) {
+    (void)ps;
+}
+
+void mdrv_dma_port_cache_clean(const void *addr, size_t len) {
+    cache_dcache_clean(addr, len);
+}
+
+void mdrv_dma_port_cache_invalidate(const void *addr, size_t len) {
+    cache_dcache_invalidate(addr, len);
+}
