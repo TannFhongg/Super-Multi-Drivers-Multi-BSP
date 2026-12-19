@@ -6,6 +6,25 @@ All notable changes to `mdrv` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added — P1 Vertical slice (0.1.0, driver code UNTESTED-HW)
+
+- Firmware build wiring for P1 DMA and UART drivers: conditional selection of
+  portable logic, per-family backends, DMA request maps and IRQ glue per
+  `MDRV_ENABLE_*`; automatic `mdrv_<board>_dma_mem2mem` and
+  `mdrv_<board>_uart_echo` example targets when their `main.c` files exist.
+- Firmware executables link `mdrv` as a whole archive so strong IRQ handlers
+  override the weak startup aliases; `MDRV_ENABLE_IRQ_HANDLERS=OFF` omits IRQ
+  glue and leaves user handlers in control (ADR-0012).
+- H743 `board_pinmux` adds LQFP100 default pins for UART4/UART5/UART8 so every
+  H743 UART instance in `caps.h` has a pin table entry.
+- Board identity ADR-0010 revised: the real H743VIT6 board is DevEBox; P0
+  clock/LED configuration is kept unchanged.
+- UART v1.0 baud contract settled (ADR-0013): 16× oversampling, exact <= 2 %
+  baud error check, deterministic H7 prescaler selection; `mdrv_uart_init`
+  Doxygen clarifies the rule without an API signature change.
+- `docs/design/refactor-1.md` (Refactor #1 snapshot; final cross-review of A2/A3
+  P1 code deferred until those commits land).
+
 ### Added — P0 Foundation (0.1.0)
 
 - Repo skeleton, CMake ≥ 3.25 + Ninja build with presets `bluepill-{debug,release}`,
