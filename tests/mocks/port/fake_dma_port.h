@@ -60,6 +60,16 @@ typedef struct {
     size_t last_cache_len;
     uint32_t last_irq_ctrl;
     uint8_t last_irq_channel;
+
+    /* Last-owner controller clock release accounting (mdrv_dma_port_clock_release).
+     * Indexes are the raw ctrl_index passed by the portable core, i.e. the
+     * mdrv_dma_ctrl_t value (DMA1 = 0, DMA2 = 1 on F4/H7) or the F1 owner-table
+     * controller index (only 0 exists on F1; index 1 is rejected). */
+    uint32_t clock_release_calls;
+    uint32_t clock_release_invalid_index_calls;
+    uint32_t clock_release_while_owned_calls;
+    bool has_clock_release;
+    uint32_t last_clock_release_index;
 } mdrv_fake_dma_stats_t;
 
 void mdrv_fake_dma_reset(void);
@@ -78,6 +88,14 @@ bool mdrv_fake_dma_queue_event(uint32_t ctrl, uint8_t raw_ch, mdrv_fake_dma_even
 bool mdrv_fake_dma_script_wait_event(uint32_t ctrl, uint8_t raw_ch, uint32_t poll_delay,
                                      mdrv_fake_dma_event_kind_t ev, uint32_t tick_step_ms);
 bool mdrv_fake_dma_trigger_irq(uint32_t ctrl, uint8_t raw_ch, mdrv_fake_dma_event_kind_t ev);
+
+/* Observation of the last-owner controller clock release hook
+ * mdrv_dma_port_clock_release(ctrl_index). `ctrl_index` is the mdrv_dma_ctrl_t
+ * value passed by the portable core (owner-table controller index), not a
+ * stream/channel number. */
+void mdrv_fake_dma_clear_clock_release_log(void);
+uint32_t mdrv_fake_dma_get_clock_release_count(uint32_t ctrl_index);
+bool mdrv_fake_dma_get_last_clock_release(uint32_t *out_ctrl_index);
 
 #ifdef __cplusplus
 }

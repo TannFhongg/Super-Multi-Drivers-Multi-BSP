@@ -1,6 +1,7 @@
 #include "fake_dma_port.h"
 #include "mdrv_host_hooks.h"
 #include "mdrv_test.h"
+#include <string.h>
 
 static mdrv_dma_port_state_t g_irq_ps;
 static mdrv_test_cb_rec_t g_irq_cb;
@@ -215,6 +216,89 @@ static void test_fake_dma_circular_abort_and_stuck_en_timeout(void) {
     MDRV_TEST_ASSERT_STATUS(MDRV_ERR_DMA, g_irq_cb.last_status);
 }
 
+static void test_fake_dma_clock_release_accounting(void) {
+    static mdrv_fake_dma_stats_t st;
+    static uint32_t idx;
+    static mdrv_dma_port_state_t ps;
+    static mdrv_dma_config_t cfg;
+    idx = 0xFFFFFFFFU;
+    (void)memset(&ps, 0, sizeof(ps));
+    cfg = make_valid_cfg(false);
+
+    mdrv_fake_dma_reset();
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_FALSE(st.has_clock_release);
+    MDRV_TEST_ASSERT_FALSE(mdrv_fake_dma_get_last_clock_release(&idx));
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(0U));
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(1U));
+    MDRV_TEST_ASSERT_FALSE(mdrv_fake_dma_get_last_clock_release(NULL));
+
+    /* The portable core passes the mdrv_dma_ctrl_t value (DMA1 = 0, DMA2 = 1 on
+     * F4/H7; on F1 the owner-table controller index is only 0). */
+    MDRV_TEST_ASSERT_EQ_U32(0U, (uint32_t)MDRV_DMA1);
+#if defined(MDRV_FAMILY_F1)
+    MDRV_TEST_ASSERT_EQ_U32(1U, MDRV_DMA_MAX_CONTROLLERS);
+#else
+    MDRV_TEST_ASSERT_EQ_U32(1U, (uint32_t)MDRV_DMA2);
+#endif
+    mdrv_dma_port_clock_release((uint32_t)MDRV_DMA1);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_last_clock_release(&idx));
+    MDRV_TEST_ASSERT_EQ_U32(0U, idx);
+    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_fake_dma_get_clock_release_count(0U));
+#if defined(MDRV_FAMILY_F1)
+    /* F1 has a single controller; index 1 is not a valid controller index. */
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(1U));
+#else
+    mdrv_dma_port_clock_release((uint32_t)MDRV_DMA2);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_last_clock_release(&idx));
+    MDRV_TEST_ASSERT_EQ_U32(1U, idx);
+    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_fake_dma_get_clock_release_count(1U));
+    mdrv_dma_port_clock_release(1U);
+    MDRV_TEST_ASSERT_EQ_U32(2U, mdrv_fake_dma_get_clock_release_count(1U));
+#endif
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(st.clock_release_calls, st.clock_release_invalid_index_calls +
+                                                        mdrv_fake_dma_get_clock_release_count(0U) +
+                                                        mdrv_fake_dma_get_clock_release_count(1U));
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_invalid_index_calls);
+
+    /* Out-of-range controller index is counted and never indexed. */
+    mdrv_dma_port_clock_release(MDRV_FAKE_DMA_CTRL_MAX);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_last_clock_release(&idx));
+    MDRV_TEST_ASSERT_EQ_U32(MDRV_FAKE_DMA_CTRL_MAX, idx);
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(1U, st.clock_release_invalid_index_calls);
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(MDRV_FAKE_DMA_CTRL_MAX));
+
+    /* Calling the hook while a slot on that controller is still initialized is
+     * recorded as a contract violation diagnostic. */
+    mdrv_fake_dma_clear_clock_release_log();
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_FALSE(st.has_clock_release);
+    MDRV_TEST_ASSERT_FALSE(mdrv_fake_dma_get_last_clock_release(&idx));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_port_init(&ps, &cfg));
+    mdrv_dma_port_clock_release((uint32_t)cfg.ctrl);
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(1U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_EQ_U32(1U, st.clock_release_while_owned_calls);
+    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_fake_dma_get_clock_release_count((uint32_t)cfg.ctrl));
+
+    /* After deinit the slot is released; the hook is clean and reset clears the log. */
+    mdrv_dma_port_deinit(&ps);
+    mdrv_fake_dma_clear_clock_release_log();
+    mdrv_dma_port_clock_release((uint32_t)cfg.ctrl);
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(1U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_while_owned_calls);
+    mdrv_fake_dma_reset();
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_FALSE(st.has_clock_release);
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count((uint32_t)cfg.ctrl));
+}
+
 int main(void) {
     const mdrv_test_case_t cases[] = {
         {"fake_dma_validate_init_and_map", test_fake_dma_validate_init_and_map},
@@ -222,6 +306,7 @@ int main(void) {
          test_fake_dma_wait_rearm_spurious_error_and_cache},
         {"fake_dma_circular_abort_and_stuck_en_timeout",
          test_fake_dma_circular_abort_and_stuck_en_timeout},
+        {"fake_dma_clock_release_accounting", test_fake_dma_clock_release_accounting},
     };
     return mdrv_test_run_all(cases, sizeof(cases) / sizeof(cases[0]), "fake_dma_port_c11");
 }

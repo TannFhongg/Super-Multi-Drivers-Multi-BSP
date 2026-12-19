@@ -48,6 +48,7 @@ typedef struct {
     mdrv_fake_status_queue_t start_q;
     mdrv_fake_status_queue_t stop_q;
     mdrv_fake_dma_stats_t global;
+    uint32_t clock_release_by_ctrl[MDRV_FAKE_DMA_CTRL_MAX];
 } fake_dma_state_t;
 
 static fake_dma_state_t g_fake_dma;
@@ -152,6 +153,32 @@ void mdrv_fake_dma_reset(void) {
     mdrv_fake_queue_reset(&g_fake_dma.init_q, (int32_t)MDRV_OK);
     mdrv_fake_queue_reset(&g_fake_dma.start_q, (int32_t)MDRV_OK);
     mdrv_fake_queue_reset(&g_fake_dma.stop_q, (int32_t)MDRV_OK);
+}
+
+void mdrv_fake_dma_clear_clock_release_log(void) {
+    g_fake_dma.global.clock_release_calls = 0U;
+    g_fake_dma.global.clock_release_invalid_index_calls = 0U;
+    g_fake_dma.global.clock_release_while_owned_calls = 0U;
+    g_fake_dma.global.has_clock_release = false;
+    g_fake_dma.global.last_clock_release_index = 0U;
+    for (uint32_t c = 0U; c < MDRV_FAKE_DMA_CTRL_MAX; c++) {
+        g_fake_dma.clock_release_by_ctrl[c] = 0U;
+    }
+}
+
+uint32_t mdrv_fake_dma_get_clock_release_count(uint32_t ctrl_index) {
+    if (ctrl_index >= MDRV_FAKE_DMA_CTRL_MAX) {
+        return 0U;
+    }
+    return g_fake_dma.clock_release_by_ctrl[ctrl_index];
+}
+
+bool mdrv_fake_dma_get_last_clock_release(uint32_t *out_ctrl_index) {
+    if ((out_ctrl_index == NULL) || !g_fake_dma.global.has_clock_release) {
+        return false;
+    }
+    *out_ctrl_index = g_fake_dma.global.last_clock_release_index;
+    return true;
 }
 
 void mdrv_fake_dma_get_stats(mdrv_fake_dma_stats_t *out) {
@@ -543,6 +570,27 @@ void mdrv_dma_port_cache_invalidate(const void *addr, size_t len) {
     g_fake_dma.global.last_cache_addr = addr;
     g_fake_dma.global.last_cache_len = len;
     mdrv_host_cache_invalidate(addr, len);
+}
+
+/* New A2 port hook (dma_port.h snapshot): called by the portable DMA core only
+ * when the last owner of controller `ctrl_index` is released by a successful
+ * deinit or a failed-init rollback of its own claim. Fake counterpart records
+ * the call and the raw controller index for host-test assertions. */
+void mdrv_dma_port_clock_release(uint32_t ctrl_index) {
+    g_fake_dma.global.clock_release_calls++;
+    g_fake_dma.global.has_clock_release = true;
+    g_fake_dma.global.last_clock_release_index = ctrl_index;
+    if (ctrl_index >= MDRV_FAKE_DMA_CTRL_MAX) {
+        g_fake_dma.global.clock_release_invalid_index_calls++;
+        return;
+    }
+    g_fake_dma.clock_release_by_ctrl[ctrl_index]++;
+    for (uint32_t s = 0U; s < MDRV_FAKE_DMA_CH_SLOTS; s++) {
+        if (g_fake_dma.slots[ctrl_index][s].stats.initialized) {
+            g_fake_dma.global.clock_release_while_owned_calls++;
+            break;
+        }
+    }
 }
 
 bool mdrv_dma_port_map_uart(mdrv_uart_id_t id, mdrv_dir_t dir, mdrv_dma_route_t *out) {
