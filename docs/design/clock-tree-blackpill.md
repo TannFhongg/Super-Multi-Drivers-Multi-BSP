@@ -28,8 +28,10 @@ HSE 25 MHz
 | PCLK2 | 100 MHz | USART1/6, SPI1/4/5 |
 
 Voltage scaling: `PWR_CR.VOS = 11` (Scale 1, fHCLK ≤ 100 MHz), enabled by
-setting `RCC_APB1ENR.PWREN` first. Reset value is Scale 2 (≤ 84 MHz), so
-Scale 1 is mandatory for 100 MHz.
+setting `RCC_APB1ENR.PWREN` and reading it back first. Reset value is Scale 2
+(≤ 84 MHz), so Scale 1 is mandatory for 100 MHz. Per RM0383 §5.4.1, `VOS[1:0]`
+must be written while the main PLL is off (`PLLON = 0`, `PLLRDY = 0`), and
+`PWR_CSR.VOSRDY` only asserts once the PLL is enabled (`PLLON = 1`).
 
 ## 2. Constraints checked at compile time (`_Static_assert` in `board.c`)
 
@@ -49,19 +51,22 @@ a different PLLN/VOS table (ADR-0010).
 
 ## 3. Startup sequence (`blackpill_clock_init`)
 
-1. Enable PWR clock (`RCC_APB1ENR.PWREN`), set `PWR_CR.VOS = 11`, wait
-   `PWR_CSR.VOSRDY`.
-2. `RCC_CR.HSEON = 1`, wait `HSERDY` bounded.
-3. `FLASH_ACR.LATENCY = 3`, enable `PRFTEN`, `ICEN`, `DCEN` (ART accelerator).
-4. `RCC_PLLCFGR`: PLLM=25, PLLN=200, PLLP=00 (÷2), PLLSRC=HSE, PLLQ=4; `RCC_CR.PLLON = 1`, wait `PLLRDY` bounded.
-5. `RCC_CFGR`: HPRE=/1, PPRE1=/2, PPRE2=/1.
-6. `RCC_CFGR.SW = PLL`, wait `(RCC_CFGR & SWS_Msk) == SWS_PLL`.
+1. Verify `SWS == HSI` and PLL off (`PLLON = 0`, `PLLRDY = 0`); if active or not
+   on HSI, run `blackpill_clock_fallback()` first and confirm `PLLRDY == 0`.
+2. Enable `RCC_APB1ENR.PWREN` and read back `RCC_APB1ENR`; write `PWR_CR.VOS = 11`
+   (Scale 1) while PLL is off (do **not** poll `PWR_CSR.VOSRDY` yet).
+3. `RCC_CR.HSEON = 1`, wait `HSERDY` bounded.
+4. `FLASH_ACR.LATENCY = 3`, enable `PRFTEN`, `ICEN`, `DCEN` (ART accelerator), read back `FLASH_ACR`.
+5. Verify PLL off, program `RCC_PLLCFGR` (PLLM=25, PLLN=200, PLLP=00 (÷2), PLLSRC=HSE, PLLQ=4), set `RCC_CR.PLLON = 1`, then confirm both `PLLRDY` and `PWR_CSR.VOSRDY` bounded.
+6. `RCC_CFGR`: HPRE=/1, PPRE1=/2, PPRE2=/1.
+7. `RCC_CFGR.SW = PLL`, wait `(RCC_CFGR & SWS_Msk) == SWS_PLL`.
 
-Failure handling: on any bounded wait failure, the BSP ensures `HSIRDY` and
-confirms `SWS == HSI` before restoring `/1` prescalers, 0 WS flash latency, and
-turning off `PLLON`/`HSEON`; `board_clock_hz()` then reports 16 MHz everywhere.
-If HSI readiness or `SWS == HSI` fails to confirm, flash latency and dividers
-stay unchanged, reported clocks drop to 0 Hz, and SysTick stays off. `UNTESTED-HW`.
+Failure handling: on any bounded wait failure (including `HSERDY`, `PLLRDY`,
+`VOSRDY`, or `SWS`), the BSP ensures `HSIRDY` and confirms `SWS == HSI` before
+restoring `/1` prescalers, 0 WS flash latency, and turning off `PLLON`/`HSEON`
+(waiting bounded for `PLLRDY == 0`); `board_clock_hz()` then reports 16 MHz everywhere.
+If HSI readiness, `SWS == HSI`, or `PLLRDY == 0` fails to confirm, flash latency
+and dividers stay unchanged, reported clocks drop to 0 Hz, and SysTick stays off. `UNTESTED-HW`.
 
 ## 4. Pins / AF chosen (`board_pinmux`, DS10314 Table 9, UFQFPN48-bonded only)
 
