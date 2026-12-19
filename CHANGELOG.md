@@ -22,6 +22,13 @@ All notable changes to `mdrv` are documented here. The format follows
 - UART v1.0 baud contract settled (ADR-0013): 16× oversampling, exact <= 2 %
   baud error check, deterministic H7 prescaler selection; `mdrv_uart_init`
   Doxygen clarifies the rule without an API signature change.
+- Firmware executables link GNU libgcc last (after `mdrv`/`mdrv_core`, outside
+  `--whole-archive`) while keeping `-nostdlib` and no newlib, so compiler
+  runtime helpers such as `__aeabi_uldivmod` resolve on all three families
+  (ADR-0014).
+- Host `mdrv_core` links the `mdrv_coverage` and `mdrv_sanitizers` interface
+  targets when present so `src/core` objects receive instrumentation flags
+  (REQ-QA-ARCH-004).
 - `docs/design/refactor-1.md` (Refactor #1 snapshot; final cross-review of A2/A3
   P1 code deferred until those commits land).
 

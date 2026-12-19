@@ -262,6 +262,15 @@ if(MDRV_CROSS_BUILD)
   )
 else()
   target_compile_definitions(mdrv_core PUBLIC MDRV_HOST_TEST=1)
+  # Host instrumentation/analysis interface targets (REQ-QA-ARCH-004): attach
+  # them to the core library as well so src/core objects receive coverage and
+  # sanitizer compile flags, not only the test executables. Host only.
+  if(TARGET mdrv_coverage)
+    target_link_libraries(mdrv_core PRIVATE mdrv_coverage)
+  endif()
+  if(TARGET mdrv_sanitizers)
+    target_link_libraries(mdrv_core PRIVATE mdrv_sanitizers)
+  endif()
 endif()
 target_link_libraries(mdrv_core PUBLIC mdrv_warnings)
 
