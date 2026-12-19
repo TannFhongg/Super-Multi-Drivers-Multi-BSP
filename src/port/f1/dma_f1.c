@@ -319,12 +319,15 @@ static bool irq_ack_terminal(mdrv_dma_port_state_t *ps, uint32_t ch, mdrv_status
     return true;
 }
 
-/* Retry of a deferred terminal event: report it only once EN reads 0. */
+/* Retry of a deferred terminal event: report it only once EN reads 0. A
+ * saved error is preserved, and a live TEIF raised after the deferral takes
+ * precedence over the saved TC status (same precedence as H7/F4). */
 static bool irq_ack_pending(mdrv_dma_port_state_t *ps, uint32_t ch,
                             mdrv_status_t *out_status) {
     uint32_t pending = ps->words[PS_FLAGS] & FLAG_PENDING_MASK;
-    mdrv_status_t status = ((pending & FLAG_PENDING_ERR) != 0U) ? MDRV_ERR_DMA : MDRV_OK;
-    return irq_ack_terminal(ps, ch, status, out_status);
+    uint32_t flags = reg_read32(isr_reg()) >> CH_SHIFT(ch);
+    bool err = ((pending & FLAG_PENDING_ERR) != 0U) || ((flags & FLAG_TE_MASK) != 0U);
+    return irq_ack_terminal(ps, ch, err ? MDRV_ERR_DMA : MDRV_OK, out_status);
 }
 
 static bool irq_ack_flags(mdrv_dma_port_state_t *ps, uint32_t ch,
