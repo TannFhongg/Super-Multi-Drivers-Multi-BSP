@@ -5,9 +5,10 @@
   coordinator-reviewed A12 `e62dff2`, A2 `0691811` and A5 `4eac003`; see §8).
   Historical cross-review at `64d5e81` + `d0712ef` (**NOT accepted** at that
   time) is preserved verbatim below in §§1–7; its blockers are reconciled in
-  §8. Overall P1 merge remains pending coordinator matrix completion, REQ
-  closure records, coverage re-baselining and CI/Linux gates; hardware remains
-  `UNTESTED-HW`.
+  §8. Coordinator verified the 18/18 WERROR Arm build matrix, ELF `nm` checks
+  and 338-file source match (see §8.5); final P1 merge sign-off, REQ closure
+  records, coverage re-baselining and CI/Linux gates remain pending, and
+  hardware remains `UNTESTED-HW`.
 - **Date:** 2026-12-19 (historical); updated 2026-12-20 (final re-review)
 - **Owner:** A1 Architect (gatekeeper for Refactor #1/#2/#final)
 - **Scope reviewed:** `include/`, `src/core/`, `src/dma/`, `src/uart/`,
@@ -471,8 +472,13 @@ All 14 items from §3a are **RESOLVED** in `review-queue12`:
     RAM (Debug).
 - **Coordinator-reported checks (not re-run in this session):** native
   `-Werror` regular/coverage runs, 443 functions passing complexity, and
-  layers/forbidden/suppressions/docs-links clean; full coordinator matrix still
-  running.
+  layers/forbidden/suppressions/docs-links clean; **18/18 `-DMDRV_WERROR=ON`
+  Arm builds** verified on `review-queue12` (each board: `debug`/`release`
+  default, UART-only `-off`, DMA-only `-dmaonly`, both disabled `-bothoff`,
+  IRQ handlers off `-irqoff`), **ELF `nm`** verified strong default DMA/UART
+  vectors vs weak IRQ-off vectors and `mdrv_dma_deferred_tick()` linked when
+  DMA is on and absent when DMA is off, and **all 338 tracked files** match
+  the reviewed sources.
 - **Remaining items outside Refactor #1 (not Refactor #1 blockers):**
   - Hardware HIL: `UNTESTED-HW`; DevEBox H743 schematic / OQ-21 open.
   - Local environment gaps: `host-test-asan` unavailable on MSYS2;
@@ -480,7 +486,7 @@ All 14 items from §3a are **RESOLVED** in `review-queue12`:
   - Housekeeping before P1 close: `REQ-ARCH-DRV-003.md` line 8 still reads
     `Open — A2 to fix and answer` in the snapshot; A3
     `ci/coverage-baseline.json` re-baseline for P1 modules; coordinator final
-    matrix/merge sign-off.
+    P1 merge sign-off.
   - Deferred to Refactor #2 (P2): `spin_until_masked_eq()` 3-way BSP copy,
     DMA F4/H7 stream skeleton extraction (2 copies), and CMake source-selection
     table if P2/P3 branches grow.

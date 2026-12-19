@@ -117,7 +117,11 @@ peripheral; mark `PASS` / `N/A` (with reason) / `FAIL` (blocks freeze).
      `287543f`) matches `src/dma/dma_port.h` and `dma_deferred_tick_impl()`.
      DMA and UART runtime contracts are now host/shadow-register verified
      (SPI/I2C/CAN remain P2–P3 runtime-untested); **Refactor #1 PASS (closed)**
-     per `docs/design/refactor-1.md` §8. Non-API remaining items: DevEBox
-     OQ-21 / `UNTESTED-HW`, coordinator matrix/merge sign-off,
+     per `docs/design/refactor-1.md` §8. Coordinator also verified 18/18
+     `-DMDRV_WERROR=ON` Arm builds on `review-queue12`, ELF `nm` strong
+     default DMA/UART vectors vs weak IRQ-off vectors with
+     `mdrv_dma_deferred_tick()` linked when DMA is on and absent when off, and
+     all 338 tracked files matching reviewed sources. Non-API remaining items:
+     DevEBox OQ-21 / `UNTESTED-HW`, coordinator final P1 merge sign-off,
      `ci/coverage-baseline.json` re-baseline, and CI/Linux sanitizer/lint
      gates.
