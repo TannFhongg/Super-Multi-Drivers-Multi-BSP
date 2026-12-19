@@ -283,6 +283,10 @@ if(MDRV_CROSS_BUILD)
   # Whole-archive linking of mdrv (ADR-0012) pulls every driver object; give
   # each function/data item its own section so --gc-sections drops unused code.
   target_compile_options(mdrv PRIVATE -ffunction-sections -fdata-sections)
+  target_include_directories(mdrv PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/port/common"
+  )
   target_compile_definitions(mdrv PUBLIC
     MDRV_FAMILY_${MDRV_FAMILY_UP}=1
     ${MDRV_BOARD_MCU}=1
