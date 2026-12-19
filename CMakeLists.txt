@@ -70,7 +70,7 @@ include(boards)
 # Mode detection
 # ---------------------------------------------------------------------------
 set(MDRV_CROSS_BUILD OFF)
-if(CMAKE_CROSSCOMPILING OR MDRV_BOARD)
+if(CMAKE_CROSSCOMPILING OR (MDRV_BOARD AND NOT MDRV_BOARD STREQUAL "host"))
   set(MDRV_CROSS_BUILD ON)
 endif()
 
@@ -80,8 +80,12 @@ if(MDRV_CROSS_BUILD)
   endif()
   mdrv_board_info(${MDRV_BOARD})
   set(MDRV_FAMILY ${MDRV_BOARD_FAMILY})
+  set(_mdrv_board_label "${MDRV_BOARD}")
 else()
-  set(MDRV_BOARD "host" CACHE STRING "Board: bluepill | blackpill | h743vit6" FORCE)
+  if(MDRV_BOARD STREQUAL "host")
+    set(MDRV_BOARD "" CACHE STRING "Board: bluepill | blackpill | h743vit6" FORCE)
+  endif()
+  set(_mdrv_board_label "host")
   set(MDRV_FAMILY "host")
   if(NOT MDRV_BUILD_TESTS)
     message(STATUS "mdrv: host configuration without MDRV_BUILD_TESTS=ON builds only portable targets")
@@ -125,7 +129,7 @@ endif()
 # ---------------------------------------------------------------------------
 # Feature summary
 # ---------------------------------------------------------------------------
-message(STATUS "mdrv: board=${MDRV_BOARD} family=${MDRV_FAMILY} cross=${MDRV_CROSS_BUILD}")
+message(STATUS "mdrv: board=${_mdrv_board_label} family=${MDRV_FAMILY} cross=${MDRV_CROSS_BUILD}")
 message(STATUS "mdrv: features I2C=${MDRV_ENABLE_I2C} SPI=${MDRV_ENABLE_SPI} UART=${MDRV_ENABLE_UART} DMA=${MDRV_ENABLE_DMA} CAN=${MDRV_ENABLE_CAN}")
 
 # ---------------------------------------------------------------------------
