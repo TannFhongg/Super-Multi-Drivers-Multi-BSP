@@ -220,13 +220,16 @@ offsets. No `USART1->CR1`-style dereference is spread across the code; the CMSIS
 | `SxPAR` | +0x08 | peripheral address |
 | `SxM0AR` | +0x0C | memory 0 address |
 | `SxM1AR` | +0x10 | memory 1 address (double-buffer only) |
-| `SxFCR` | +0x14 | `FTH[1:0]` bits 1:0, `DMDIS`(2), `FS[2:0]` bits 5:3, `FEIE`(7) |
+| `SxFCR` | +0x14 | `FTH[1:0]` bits 1:0, `DMDIS`(2), `FS[2:0]` bits 5:3 (read-only FIFO status), `FEIE`(7) |
 
 - `DIR`: 00 peripheral-to-memory, 01 memory-to-peripheral, 10 memory-to-memory
   (RM0383 §9.3.6).
 - `CHSEL[2:0]` selects the request channel per stream (RM0383 Table 27/28).
-- `FCR` FIFO mode: `DMDIS=0` FIFO enabled; `DMDIS=1` direct mode. In direct mode the
-  FIFO threshold must be 1/4 (RM0383 §9.3.12).
+- `FCR`: `DMDIS=0` enables direct mode, `DMDIS=1` disables direct mode (FIFO mode
+  enabled). `FTH=01` selects the half-full FIFO threshold and matches the reset value
+  `0x21` (`FS=100` empty status is read-only, not a written field). Peripheral transfers
+  use direct mode; supported `MEM2MEM` (DMA2 only) uses FIFO mode because direct mode is
+  forbidden in `MEM2MEM` (RM0383 §9.3.6, §9.5.10; FIFO §9.3.12).
 - Disabling a stream: clear `EN`, wait until `EN` reads 0, then clear flags (RM0383
   §9.3.17 / §9.3.13).
 
@@ -319,11 +322,14 @@ offsets. No `USART1->CR1`-style dereference is spread across the code; the CMSIS
   active, ES096 §2.4.1). `MEM2MEM | CIRC` rejected (`MDRV_ERR_UNSUPPORTED`, RM0008
   §13.3.3). TC leaves `EN=1` (RM0008 §13.4.3) so `irq_ack` clears `EN` and masks IRQ.
 - **F4 (`dma_f4.c`)**: stream base `DMAx_BASE + 0x10 + 0x18*s`; status/clear registers
-  `LISR/HISR` and `LIFCR/HIFCR` with per-stream shifts `0, 6, 16, 22`. `FCR` written to
-  direct mode (`DMDIS=1`, `FTH=01` => 0x25, RM0383 §9.3.12/§9.5.10) so the 4-word FIFO
-  imposes no burst/alignment constraints. `MEM2MEM` on DMA1 (or with circular) returns
-  `MDRV_ERR_UNSUPPORTED` (RM0383 §9.3.6). Hardware clears `EN` at TC (RM0383 §9.3.14);
-  circular wrap reloads `NDTR` and keeps `EN=1` (clear TC/HT, non-terminal).
+  `LISR/HISR` and `LIFCR/HIFCR` with per-stream shifts `0, 6, 16, 22`. `FCR` keeps
+  `FTH=01` (half-full FIFO threshold; the reset value `0x21` combines read-only `FS=100`
+  status with `FTH=01`) and selects `DMDIS=0` direct mode for peripheral transfers
+  (`0x01`) or `DMDIS=1` FIFO mode for supported `MEM2MEM` (`0x05`) (RM0383
+  §9.3.12/§9.5.10; direct mode is forbidden in MEM2MEM, §9.3.6). `MEM2MEM` on DMA1 (or
+  with circular) returns `MDRV_ERR_UNSUPPORTED` (RM0383 §9.3.6). Hardware clears `EN` at
+  TC (RM0383 §9.3.14); circular wrap reloads `NDTR` and keeps `EN=1` (clear TC/HT,
+  non-terminal).
 - **H7 (`dma_h7.c`)**: stream layout as F4; request line written to
   `DMAMUX1_CxCR.DMAREQ_ID` (x = 8*ctrl + stream, DMAMUX1 clocked by `DMA1EN/DMA2EN`,
   RM0433 §8.7.41/§17.6.1; line 0 = no request for MEM2MEM, valid lines 1..115 per
