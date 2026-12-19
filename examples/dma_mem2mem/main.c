@@ -3,11 +3,14 @@
  *
  * Copies two .dma_buffer buffers through the DMA core on all three boards
  * (BluePill DMA1 fixed channel, BlackPill DMA2 stream + CHSEL, H743 DMA1/2
- * stream + DMAMUX1) and reports PASS/FAIL on the status LED and USART1.
- * Uses public API only (mdrv/<header>.h + board.h).
+ * stream + DMAMUX1) and reports PASS/FAIL on the status LED and, when the UART
+ * driver is enabled (MDRV_ENABLE_UART=ON), on USART1. With
+ * MDRV_ENABLE_UART=OFF the DMA copy still runs and the result is shown on the
+ * status LED only. Uses public API only (mdrv/<header>.h + board.h).
  *
- * Wiring: USART1 TX on PA9 (115200 8N1) to observe the report; the LED is the
- * board status LED. No external wiring is required for the DMA copy itself.
+ * Wiring: USART1 TX on PA9 (115200 8N1) to observe the serial report when
+ * UART is enabled; the LED is the board status LED. No external wiring is
+ * required for the DMA copy itself.
  *
  * Hardware status: UNTESTED-HW (no HIL log for this example yet).
  */
@@ -17,7 +20,12 @@
 #include "mdrv/board.h"
 #include "mdrv/caps.h"
 #include "mdrv/dma.h"
+#if defined(MDRV_ENABLE_UART) && MDRV_ENABLE_UART
+#define EX_UART_REPORT 1
 #include "mdrv/uart.h"
+#else
+#define EX_UART_REPORT 0
+#endif
 
 #define COPY_LEN 32U
 
@@ -25,7 +33,9 @@ static MDRV_DMA_BUFFER uint8_t g_src[COPY_LEN];
 static MDRV_DMA_BUFFER uint8_t g_dst[COPY_LEN];
 
 static mdrv_dma_t g_dma;
+#if EX_UART_REPORT
 static mdrv_uart_t g_uart;
+#endif
 
 #if defined(MDRV_FAMILY_F1) && MDRV_FAMILY_F1
 #define EX_DMA_CTRL MDRV_DMA1
@@ -50,6 +60,7 @@ static void dma_done_cb(mdrv_dma_t *d, mdrv_xfer_event_t ev, mdrv_status_t st, v
     (void)ctx;
 }
 
+#if EX_UART_REPORT
 static void report(const char *text) {
     size_t n = 0U;
     while (text[n] != '\0') {
@@ -58,16 +69,19 @@ static void report(const char *text) {
     mdrv_status_t wst = mdrv_uart_write(&g_uart, (const uint8_t *)text, n, 100U);
     (void)wst;
 }
+#endif
 
 int main(void) {
-    board_pinmux(MDRV_PERIPH_UART, (uint8_t)MDRV_UART1);
     board_pinmux(MDRV_PERIPH_DMA, 1U);
+#if EX_UART_REPORT
+    board_pinmux(MDRV_PERIPH_UART, (uint8_t)MDRV_UART1);
 
     mdrv_uart_config_t ucfg = MDRV_UART_CONFIG_DEFAULT;
     ucfg.baud = 115200U;
     ucfg.format = MDRV_UART_FMT_8N1;
     mdrv_status_t ist = mdrv_uart_init(&g_uart, MDRV_UART1, &ucfg);
     (void)ist;
+#endif
 
     for (uint32_t i = 0U; i < COPY_LEN; i++) {
         g_src[i] = (uint8_t)(0xA5U + i);
@@ -112,9 +126,11 @@ int main(void) {
     mdrv_status_t dst = mdrv_dma_deinit(&g_dma);
     (void)dst;
     board_led(BOARD_LED_STATUS, ok);
+#if EX_UART_REPORT
     report(ok ? "DMA MEM2MEM PASS\r\n" : "DMA MEM2MEM FAIL\r\n");
     mdrv_status_t ust = mdrv_uart_deinit(&g_uart);
     (void)ust;
+#endif
     for (;;) {
         /* idle: LED keeps the result */
     }
