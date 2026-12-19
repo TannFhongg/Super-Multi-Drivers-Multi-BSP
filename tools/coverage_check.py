@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TypedDict
 
 from _mdrv_common import EXIT_ERROR, EXIT_FAIL, EXIT_OK, resolve_repo_root
+
+DEFAULT_TIMING_FUNC_PATTERN = (
+    r"(?:timeout|baud|bitrate|brr|presc|timing|clock_div|ccr|btr|nbtp)"
+)
 
 
 class BucketMetrics(TypedDict):
@@ -29,12 +34,25 @@ class BucketMetrics(TypedDict):
     branch_total: int
 
 
+class FunctionBranchMetric(TypedDict):
+    """Per-function branch/line coverage record used for timing-math gating."""
+
+    name: str
+    filename: str
+    line_covered: int
+    line_total: int
+    branch_covered: int
+    branch_total: int
+    branch_pct: float
+
+
 class CoverageSummary(TypedDict):
-    """Structured gcovr aggregation across portable, port, and modules."""
+    """Structured gcovr/collect_gcov aggregation across portable, port, modules, and functions."""
 
     portable: BucketMetrics
     port: BucketMetrics
     modules: dict[str, BucketMetrics]
+    functions: list[FunctionBranchMetric]
 
 
 def _classify_module(file_path: str) -> tuple[str, str] | None:
@@ -64,8 +82,37 @@ def _to_bucket(raw: dict[str, int]) -> BucketMetrics:
     }
 
 
+def _parse_functions(summary_data: Mapping[str, object]) -> list[FunctionBranchMetric]:
+    raw_funcs = summary_data.get("functions", [])
+    if not isinstance(raw_funcs, list):
+        return []
+    parsed: list[FunctionBranchMetric] = []
+    for entry in raw_funcs:
+        if not isinstance(entry, dict):
+            continue
+        fname = str(entry.get("filename", "")).replace("\\", "/")
+        if _classify_module(fname) is None:
+            continue
+        lc = int(entry.get("line_covered", 0))
+        lt = int(entry.get("line_total", 0))
+        bc = int(entry.get("branch_covered", 0))
+        bt = int(entry.get("branch_total", 0))
+        parsed.append(
+            {
+                "name": str(entry.get("name", "")),
+                "filename": fname,
+                "line_covered": lc,
+                "line_total": lt,
+                "branch_covered": bc,
+                "branch_total": bt,
+                "branch_pct": _pct(bc, bt) if bt > 0 else 100.0,
+            }
+        )
+    return parsed
+
+
 def summarize_gcovr(summary_data: Mapping[str, object]) -> CoverageSummary:
-    """Compute portable and port aggregate metrics from `gcovr --json-summary`."""
+    """Compute portable, port, module, and function metrics from gcovr or collect_gcov JSON."""
     files = summary_data.get("files", [])
     if not isinstance(files, list):
         raise ValueError("gcovr summary JSON missing 'files' list")
@@ -106,6 +153,7 @@ def summarize_gcovr(summary_data: Mapping[str, object]) -> CoverageSummary:
         "portable": _to_bucket(portable_totals),
         "port": _to_bucket(port_totals),
         "modules": {mod: _to_bucket(v) for mod, v in sorted(buckets.items())},
+        "functions": _parse_functions(summary_data),
     }
 
 
@@ -114,8 +162,9 @@ def evaluate_coverage(
     thresholds: Mapping[str, object],
     baseline: Mapping[str, object],
     phase: str,
+    timing_pattern: str = DEFAULT_TIMING_FUNC_PATTERN,
 ) -> tuple[int, list[str]]:
-    """Evaluate phase floor and ratchet regression constraints."""
+    """Evaluate phase floor, timing-math branch floor, and ratchet regression constraints."""
     cov_cfg = thresholds.get("coverage", {})
     if not isinstance(cov_cfg, dict):
         return EXIT_ERROR, ["Invalid coverage thresholds config"]
@@ -130,6 +179,7 @@ def evaluate_coverage(
     min_line = float(phase_cfg.get("min_line_pct", 0.0))
     min_branch = float(phase_cfg.get("min_branch_pct", 0.0))
     max_drop = float(cov_cfg.get("ratchet_max_drop_pct", 0.2))
+    timing_min_branch = float(cov_cfg.get("timing_math_min_branch_pct", 100.0))
 
     portable = summary["portable"]
     line_total = portable["line_total"]
@@ -147,6 +197,23 @@ def evaluate_coverage(
         failures.append(
             f"Portable branch coverage {branch_pct:.2f}% < {phase} floor {min_branch:.2f}%"
         )
+
+    if phase != "P0":
+        timing_re = re.compile(timing_pattern, re.IGNORECASE)
+        for fn in summary["functions"]:
+            classified = _classify_module(fn["filename"])
+            if classified is None or classified[0] != "portable":
+                continue
+            if (
+                timing_re.search(fn["name"])
+                and fn["branch_total"] > 0
+                and fn["branch_pct"] < timing_min_branch
+            ):
+                failures.append(
+                    f"Timing math function '{fn['name']}' ({fn['filename']}) branch coverage "
+                    f"{fn['branch_pct']:.2f}% ({fn['branch_covered']}/{fn['branch_total']}) "
+                    f"< {timing_min_branch:.2f}%"
+                )
 
     base_overall = baseline.get("overall", {})
     if isinstance(base_overall, dict):
@@ -186,6 +253,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=None, help="Repository root override")
     parser.add_argument("--summary", type=Path, required=True, help="gcovr --json-summary file")
     parser.add_argument("--phase", default=None, help="Override phase (P0|P1|P2|P3|P4)")
+    parser.add_argument(
+        "--timing-pattern",
+        default=DEFAULT_TIMING_FUNC_PATTERN,
+        help="Regex matching portable timing/bitrate math functions requiring 100%% branches",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args(argv)
 
@@ -202,7 +274,9 @@ def main(argv: list[str] | None = None) -> int:
 
     phase = args.phase or str(baseline.get("phase", "P0"))
     summary = summarize_gcovr(summary_raw)
-    code, failures = evaluate_coverage(summary, thresholds, baseline, phase)
+    code, failures = evaluate_coverage(
+        summary, thresholds, baseline, phase, timing_pattern=args.timing_pattern
+    )
 
     if args.json:
         print(
@@ -213,9 +287,14 @@ def main(argv: list[str] | None = None) -> int:
         )
     else:
         p = summary["portable"]
+        pt = summary["port"]
         print(
             f"Portable coverage ({phase}): line={p['line_pct']}% branch={p['branch_pct']}%"
         )
+        if pt["line_total"] > 0:
+            print(
+                f"Port coverage (separate): line={pt['line_pct']}% branch={pt['branch_pct']}%"
+            )
         for f in failures:
             print(f"FAIL: {f}")
     return code
