@@ -64,12 +64,20 @@ typedef struct {
 } mdrv_uart_config_t;
 
 /** @brief Default configuration: 115200 8N1, polling TX/RX, no callback. */
+#ifdef __cplusplus
+#define MDRV_UART_CONFIG_DEFAULT                                                               \
+    {                                                                                          \
+        115200U, MDRV_UART_FMT_8N1, MDRV_XFER_POLL, MDRV_XFER_POLL, nullptr, nullptr, nullptr, \
+            0U, nullptr, nullptr                                                               \
+    }
+#else
 #define MDRV_UART_CONFIG_DEFAULT                                                               \
     {                                                                                          \
         .baud = 115200U, .format = MDRV_UART_FMT_8N1, .tx_mode = MDRV_XFER_POLL,               \
         .rx_mode = MDRV_XFER_POLL, .tx_dma = NULL, .rx_dma = NULL, .rx_ring = NULL,            \
         .rx_ring_len = 0U, .cb = NULL, .cb_ctx = NULL                                          \
     }
+#endif
 
 /**
  * @brief Initialise a UART instance.

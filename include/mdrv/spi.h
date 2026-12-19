@@ -1,6 +1,6 @@
 /**
  * @file mdrv/spi.h
- * @brief SPI master public API with bus/device split (ADR-0007).
+ * @brief SPI master public API with bus/device split (ADR-0005).
  *
  * A bus handle (@ref mdrv_spi_bus_t) owns the SPI peripheral configuration:
  * mode, frame size, bit order, clock limit and transfer engine. A device
@@ -60,12 +60,20 @@ typedef struct {
 } mdrv_spi_bus_config_t;
 
 /** @brief Default bus configuration: mode 0, MSB first, 8-bit, 1 MHz, polling. */
+#ifdef __cplusplus
+#define MDRV_SPI_BUS_CONFIG_DEFAULT                                                            \
+    {                                                                                          \
+        MDRV_SPI_MODE_0, MDRV_SPI_MSB_FIRST, 8U, 1000000U, MDRV_XFER_POLL, nullptr, nullptr,   \
+            nullptr, nullptr                                                                   \
+    }
+#else
 #define MDRV_SPI_BUS_CONFIG_DEFAULT                                                            \
     {                                                                                          \
         .mode = MDRV_SPI_MODE_0, .bit_order = MDRV_SPI_MSB_FIRST, .frame_bits = 8U,            \
         .max_sck_hz = 1000000U, .mode_xfer = MDRV_XFER_POLL, .tx_dma = NULL, .rx_dma = NULL,   \
         .cb = NULL, .cb_ctx = NULL                                                             \
     }
+#endif
 
 /**
  * @brief Chip-select hook. `assert` true pulls CS low (selects the device).
@@ -86,11 +94,15 @@ typedef struct {
 } mdrv_spi_device_t;
 
 /** @brief Default device: mode 0, MSB first, bus clock limit, no CS hook. */
+#ifdef __cplusplus
+#define MDRV_SPI_DEVICE_DEFAULT { MDRV_SPI_MODE_0, MDRV_SPI_MSB_FIRST, 0U, nullptr, nullptr }
+#else
 #define MDRV_SPI_DEVICE_DEFAULT                                                                \
     {                                                                                          \
         .mode = MDRV_SPI_MODE_0, .bit_order = MDRV_SPI_MSB_FIRST, .max_sck_hz = 0U,            \
         .cs = NULL, .cs_ctx = NULL                                                             \
     }
+#endif
 
 /**
  * @brief Initialise an SPI bus (peripheral registers, pins via board_pinmux).

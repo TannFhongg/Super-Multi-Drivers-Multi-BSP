@@ -72,11 +72,16 @@ typedef struct {
 } mdrv_can_config_t;
 
 /** @brief Default configuration: 500 kbit/s, 87.5% sample point, normal mode, no filter. */
+#ifdef __cplusplus
+#define MDRV_CAN_CONFIG_DEFAULT                                                                \
+    { 500000U, 875U, MDRV_CAN_MODE_NORMAL, true, nullptr, 0U, nullptr, nullptr }
+#else
 #define MDRV_CAN_CONFIG_DEFAULT                                                                \
     {                                                                                          \
         .bitrate = 500000U, .sample_point_permille = 875U, .mode = MDRV_CAN_MODE_NORMAL,       \
         .auto_bus_off = true, .filters = NULL, .filter_count = 0U, .cb = NULL, .cb_ctx = NULL  \
     }
+#endif
 
 /**
  * @brief Initialise a CAN controller.

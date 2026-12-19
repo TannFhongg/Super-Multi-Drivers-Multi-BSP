@@ -1,6 +1,6 @@
 /**
  * @file mdrv/i2c.h
- * @brief I2C controller public API with bus/device split (ADR-0007).
+ * @brief I2C controller public API with bus/device split (ADR-0005).
  *
  * A bus handle (@ref mdrv_i2c_bus_t) owns the peripheral timing and transfer
  * engine; a device (@ref mdrv_i2c_device_t) carries the 7-bit address and an
@@ -50,11 +50,16 @@ typedef struct {
 } mdrv_i2c_bus_config_t;
 
 /** @brief Default bus configuration: standard mode, 100 kHz, polling. */
+#ifdef __cplusplus
+#define MDRV_I2C_BUS_CONFIG_DEFAULT                                                            \
+    { MDRV_I2C_SPEED_STANDARD, 100000U, MDRV_XFER_POLL, nullptr, nullptr, nullptr, nullptr }
+#else
 #define MDRV_I2C_BUS_CONFIG_DEFAULT                                                            \
     {                                                                                          \
         .speed = MDRV_I2C_SPEED_STANDARD, .scl_hz = 100000U, .mode = MDRV_XFER_POLL,           \
         .tx_dma = NULL, .rx_dma = NULL, .cb = NULL, .cb_ctx = NULL                             \
     }
+#endif
 
 /** @brief I2C device descriptor (7-bit address). */
 typedef struct {
@@ -63,7 +68,11 @@ typedef struct {
 } mdrv_i2c_device_t;
 
 /** @brief Default device: address 0x00, no timeout override. */
+#ifdef __cplusplus
+#define MDRV_I2C_DEVICE_DEFAULT { 0U, 0U }
+#else
 #define MDRV_I2C_DEVICE_DEFAULT { .addr_7bit = 0U, .timeout_ms = 0U }
+#endif
 
 /**
  * @brief Initialise an I2C bus (timing registers, pins via board_pinmux).

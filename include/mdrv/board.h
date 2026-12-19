@@ -106,7 +106,7 @@ void board_led(board_led_t led, bool on);
  *
  * H743 only: programs the PWR_CR3 supply configuration (LDO) and waits for
  * ACTVOSRDY so that RAM writes are permitted (RM0433 §6.4.2, §6.8.4). On F1/F4
- * it is an empty inline. Must not touch RAM or depend on initialised data.
+ * it is a no-op. Must not touch RAM or depend on initialised data.
  *
  * @note task-safe (called once at reset with interrupts masked), not ISR-safe.
  */

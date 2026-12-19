@@ -82,19 +82,27 @@ typedef struct {
  * @brief Default configuration: DMA1 channel/stream 1, 8-bit, medium priority, no callback.
  * On F1 channel 1 is valid (1..7); on F4/H7 it selects stream 1.
  */
+#ifdef __cplusplus
+#define MDRV_DMA_CONFIG_DEFAULT                                                                \
+    {                                                                                          \
+        MDRV_DMA1, 1U, 0U, MDRV_DMA_WIDTH_8, MDRV_DMA_PRIO_MEDIUM, false, nullptr, nullptr     \
+    }
+#else
 #define MDRV_DMA_CONFIG_DEFAULT                                                                \
     {                                                                                          \
         .ctrl = MDRV_DMA1, .channel = 1U, .request = 0U, .width = MDRV_DMA_WIDTH_8,            \
         .priority = MDRV_DMA_PRIO_MEDIUM, .circular = false, .cb = NULL, .cb_ctx = NULL        \
     }
+#endif
 
 /**
  * @brief Initialise a DMA channel and claim the underlying stream/channel.
  *
  * @param d   Caller-owned handle storage.
  * @param cfg Channel configuration (copied; need not outlive the call).
- * @return MDRV_OK, MDRV_ERR_ARG (NULL, invalid channel/request), MDRV_ERR_BUSY
- *         (stream/channel already claimed by another handle).
+ * @return MDRV_OK, MDRV_ERR_ARG (NULL, invalid channel/request), MDRV_ERR_STATE
+ *         (handle already initialised), MDRV_ERR_BUSY (stream/channel already
+ *         claimed by another handle).
  * @note task-safe, not ISR-safe, not reentrant per handle.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_t *cfg);
@@ -102,7 +110,10 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_
 /**
  * @brief Stop the channel, release the stream/channel and clear the handle.
  *
- * Idempotent: calling it on an uninitialised handle returns MDRV_OK.
+ * If an async transfer is active it is aborted and the callback receives
+ * MDRV_EVENT_ABORTED once synchronously from the calling task context (with
+ * handle interrupts masked) before the function returns. Idempotent: calling it
+ * on an uninitialised handle returns MDRV_OK.
  *
  * @param d Handle.
  * @return MDRV_OK, MDRV_ERR_ARG (NULL).
@@ -124,7 +135,8 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_deinit(mdrv_dma_t *d);
  * @param count       Number of items (of the configured width); must be > 0.
  * @return MDRV_OK, MDRV_ERR_ARG (NULL/bad buffer/count 0), MDRV_ERR_STATE,
  *         MDRV_ERR_BUSY (transfer already active), MDRV_ERR_UNSUPPORTED.
- * @note task-safe, not ISR-safe. Exactly one terminal callback is emitted.
+ * @note task-safe, not ISR-safe. Exactly one terminal callback is emitted;
+ *       starting a new transfer from inside the callback is not supported.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_dma_start(mdrv_dma_t *d, mdrv_dma_dir_t dir, const void *mem,
                                             uint32_t periph_addr, size_t count);
@@ -143,12 +155,13 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_wait(mdrv_dma_t *d, uint32_t timeout_ms);
  * @brief Abort the active transfer.
  *
  * Disables the channel following the RM sequence, clears flags and emits
- * MDRV_EVENT_ABORTED exactly once if a transfer was active. Calling it while
- * idle returns MDRV_OK without emitting a callback.
+ * MDRV_EVENT_ABORTED once synchronously from the calling task context with
+ * handle interrupts masked (documented exception to the ISR-context rule) if a
+ * transfer was active. Calling it while idle returns MDRV_OK with no callback.
  *
  * @param d Handle.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE.
- * @note task-safe, not ISR-safe.
+ * @note task-safe, not ISR-safe, not reentrant.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_dma_abort(mdrv_dma_t *d);
 
