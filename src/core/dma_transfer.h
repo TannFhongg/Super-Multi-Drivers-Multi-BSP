@@ -14,6 +14,7 @@
 #ifndef MDRV_CORE_DMA_TRANSFER_H
 #define MDRV_CORE_DMA_TRANSFER_H
 
+#include "mdrv/caps.h"
 #include "mdrv/dma.h"
 
 MDRV_EXTERN_C_BEGIN
@@ -58,6 +59,30 @@ typedef struct {
  * @note Not part of the public API; do not expose through include/mdrv/.
  */
 mdrv_status_t mdrv_dma_start_with_cb(mdrv_dma_t *d, const mdrv_dma_transfer_t *transfer);
+
+/**
+ * @brief Check that a DMA handle matches a UART's default TX/RX DMA route.
+ *
+ * Internal helper used by the UART driver when DMA is enabled
+ * (MDRV_ENABLE_DMA): verifies that @p d is initialised and configured for
+ * the default route of UART instance @p id in direction @p dir (the same
+ * static route table as mdrv_dma_port_map_uart) and that its configured
+ * width is 8-bit (UART data register items are bytes). On F1 the unused
+ * @c request field is ignored.
+ *
+ * Checks in order: invalid inputs (NULL @p d, invalid/absent @p id or @p dir)
+ * -> MDRV_ERR_ARG; uninitialised @p d -> MDRV_ERR_STATE; route or width
+ * mismatch -> MDRV_ERR_ARG. Returns MDRV_OK when compatible.
+ *
+ * @param d   DMA handle to check.
+ * @param id  UART instance id.
+ * @param dir MDRV_DIR_TX or MDRV_DIR_RX.
+ * @return MDRV_OK, MDRV_ERR_ARG or MDRV_ERR_STATE.
+ * @note No side effects: no register access, no handle/owner/clock change and
+ *       no callback. ISR-safe, task-safe, reentrant.
+ * @note Not part of the public API; implemented in src/dma/dma.c.
+ */
+mdrv_status_t mdrv_dma_check_uart_route(mdrv_dma_t *d, mdrv_uart_id_t id, mdrv_dir_t dir);
 
 MDRV_EXTERN_C_END
 
