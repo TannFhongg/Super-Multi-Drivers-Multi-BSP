@@ -54,8 +54,10 @@ root is on the include path); parent-relative includes such as
   `boards/<board>/startup.c`; the vector table entries point at the strong
   handlers. Handlers for instances the family does not have must be absent
   from the family's `irq_*.c` (per `REQ-DRV-ARCH-002` list).
-- With `-DMDRV_ENABLE_IRQ_HANDLERS=OFF` (default ON) the files compile empty
-  and applications supply their own strong handlers.
+- With `-DMDRV_ENABLE_IRQ_HANDLERS=OFF` (default ON) CMake does not compile
+  the `irq_*.c` files and applications supply their own strong handlers; the
+  `#if MDRV_<P>_DEFINE_IRQ_HANDLERS` guards remain in the sources for builds
+  that include them.
 
 ## 4. Examples wiring
 

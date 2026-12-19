@@ -40,8 +40,10 @@ leaving the weak default vector in place.
   table.
 - `MDRV_<P>_DEFINE_IRQ_HANDLERS` (derived from `MDRV_ENABLE_IRQ_HANDLERS`,
   default ON) continues to guard the handler definitions inside A2's
-  `irq_*.c` files. With a peripheral disabled, its sources are not compiled at
-  all and the weak vector remains.
+  `irq_*.c` files. With `MDRV_ENABLE_IRQ_HANDLERS=OFF`, CMake omits the
+  `irq_*.c` files (avoiding an empty translation unit under
+  `-Wpedantic -Werror`); with a peripheral disabled, its sources are not
+  compiled at all and the weak vector remains.
 - `mdrv_board` no longer links `mdrv::mdrv` itself; firmware executables link
   both targets explicitly through `mdrv_add_board()`.
 - Examples are added by the root build when no `examples/CMakeLists.txt` is

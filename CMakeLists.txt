@@ -173,12 +173,13 @@ function(mdrv_add_p1_driver out_var periph)
   endif()
 
   set(_family_sources "")
+  set(_irq_sources "")
   if(periph STREQUAL "dma")
     list(APPEND _family_sources
       "src/port/${MDRV_FAMILY}/dma_${MDRV_FAMILY}.c"
       "src/port/${MDRV_FAMILY}/dma_map_${MDRV_FAMILY}.c"
-      "src/port/${MDRV_FAMILY}/irq_dma.c"
     )
+    set(_irq_sources "src/port/${MDRV_FAMILY}/irq_dma.c")
   elseif(periph STREQUAL "uart")
     if(MDRV_FAMILY STREQUAL "h7")
       set(_uart_backend "uart_v2.c")
@@ -187,10 +188,16 @@ function(mdrv_add_p1_driver out_var periph)
     endif()
     list(APPEND _family_sources
       "src/port/${MDRV_FAMILY}/${_uart_backend}"
-      "src/port/${MDRV_FAMILY}/irq_uart.c"
     )
+    set(_irq_sources "src/port/${MDRV_FAMILY}/irq_uart.c")
   else()
     message(FATAL_ERROR "mdrv_add_p1_driver: unsupported peripheral '${periph}'")
+  endif()
+
+  if(MDRV_ENABLE_IRQ_HANDLERS)
+    # Omitted entirely when handlers are disabled, so an irq_*.c whose only
+    # content is #if MDRV_<P>_DEFINE_IRQ_HANDLERS never becomes an empty TU.
+    list(APPEND _family_sources ${_irq_sources})
   endif()
 
   foreach(_rel IN LISTS _family_sources)
