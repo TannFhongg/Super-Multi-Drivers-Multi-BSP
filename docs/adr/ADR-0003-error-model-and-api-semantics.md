@@ -37,21 +37,29 @@ and asked for explicit rules.
 5. **Zero-length transfer:** returns `MDRV_OK` without touching hardware; no
    callback for async zero-length; SPI does not assert CS.
 6. **Async transfers:** buffer is borrowed until the terminal callback; exactly
-   one terminal event `COMPLETE | ERROR | ABORTED` (no START event); callback
-   runs in ISR context. Starting a new transfer from inside a callback is not
-   supported.
+   one terminal event per accepted active async transfer (per active direction
+   for UART): `COMPLETE | ERROR | ABORTED` (no START event), and none for
+   blocking operations, zero-length transfers, rejected starts, failed
+   init/start rollback, or idle abort; callback runs in ISR context. Starting
+   a new transfer from inside a callback is not supported.
 7. **`abort`:** stops hardware immediately, clears flags, emits `ABORTED`
    synchronously from the calling task context with interrupts masked (the one
    documented exception to ISR context); idle abort returns `MDRV_OK` with no
    callback; `deinit` during an active async transfer aborts and emits
    `ABORTED` once before returning. A successful `abort` stops the transfer
    but keeps the handle initialised and the resource claim (owner slot and
-   shared controller clock) held for reuse; only a successful `deinit` (or
-   failed-init rollback) releases the claim. If a hardware stop times out
-   (stuck EN), `abort`/`deinit` returns `MDRV_ERR_TIMEOUT` without emitting
-   `ABORTED`: the claim and clock are retained, the buffer stays borrowed, and
-   a later retry emits `ABORTED` exactly once when EN=0 is observed. Never
-   signal safe buffer reuse before EN actually clears.
+   shared controller clock) held for reuse; only a successful `deinit`
+   releases the claim (and clears the handle), while a **failed-init rollback**
+   clears only the new slot set by the failed `init` call (no callback, handle
+   not initialised). If a hardware stop times out (stuck EN), `abort`/`deinit`
+   returns `MDRV_ERR_TIMEOUT` without emitting `ABORTED`: the claim and clock
+   are retained, the buffer stays borrowed, and a later bounded retry that
+   observes EN=0 clears flags, releases the buffer for reuse (only at EN=0)
+   and emits `ABORTED` exactly once for the accepted active async transfer.
+   An **abort retry** then keeps the handle initialised and the slot/clock
+   held; a **deinit retry** then releases the slot (gating the clock if last
+   owner) and clears the handle. Never signal safe buffer reuse before EN
+   actually clears.
 8. **`init` on an initialised handle** returns `MDRV_ERR_STATE`; `init` does not
    auto-deinit. Config structs are copied; pointers in config need not outlive init.
 9. **Callback `cb == NULL`:** allowed; events are dropped, status is still

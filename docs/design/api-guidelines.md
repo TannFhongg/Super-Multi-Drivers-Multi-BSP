@@ -65,11 +65,16 @@ transfer behind: on timeout/error the hardware is stopped and the buffer is not
 touched after return (`MDRV_TIMEOUT_NONBLOCKING` is a single check). Stop
 exception: if the bounded hardware stop times out (EN stuck), the call returns
 `MDRV_ERR_TIMEOUT` with the direction still active and the buffer still
-borrowed; a later `abort`/`deinit` retries the bounded stop and delivers
-`ABORTED` exactly once when EN=0 is observed. A successful `abort` stops the
-transfer but keeps the handle initialised and its owner claim/clock held; only
-a successful `deinit` (or failed-init rollback) releases the claim. Rejected
-starts (`ARG/STATE/BUSY/UNSUPPORTED`) never disturb an in-flight transfer.
+borrowed. A later bounded retry that observes EN=0 clears flags, releases the
+buffer for reuse (only at EN=0) and emits `ABORTED` exactly once for the
+accepted active async transfer: an **abort retry** then keeps the handle
+initialised and its owner claim/clock held for reuse, while a **deinit retry**
+releases the claim, gates the clock if last owner, and clears the handle.
+Neither path emits `ABORTED` before EN=0 is observed, and none is emitted for
+blocking calls, failed init/start rollback, zero-length transfers or idle
+abort. A failed init (including stuck-EN timeout during init) rolls back only
+the new slot it claimed. Rejected starts (`ARG/STATE/BUSY/UNSUPPORTED`) never
+disturb an in-flight transfer.
 
 ### 9. Capability-driven
 Features not present on the family/part return `MDRV_ERR_UNSUPPORTED` at
@@ -98,9 +103,13 @@ device does not re-init the bus (ADR-0005).
 | Blocking call while async active | `MDRV_ERR_BUSY` |
 | `abort` when idle | `MDRV_OK`, no callback |
 | `abort` success | Transfer stopped, `ABORTED` once; handle stays initialised, owner claim/clock held for reuse |
-| `abort`/`deinit` stop timeout | `MDRV_ERR_TIMEOUT`, no `ABORTED` yet, claim/clock/buffer retained, handle busy; later retry emulates once on EN=0 |
+| `abort`/`deinit` stop timeout | `MDRV_ERR_TIMEOUT`, no `ABORTED` yet, claim/clock/buffer retained, handle busy; later retry that observes EN=0 emits ABORTED exactly once (see next rows) |
+| abort retry after timeout | EN=0 observed: ABORTED once; handle stays initialised, owner claim/clock held |
+| deinit retry after timeout | EN=0 observed: ABORTED once (if active async user transfer), then slot released, clock gated if last owner, handle cleared |
 | `deinit` while async active | Hardware quiesced (EN=0 observed), `ABORTED` once, then owner slot released and handle cleared |
-| Stuck DMA stop (EN not 0) | `MDRV_ERR_TIMEOUT`; never reported idle, never re-programmed, claim retained |
+| Failed `init` (incl. stuck EN at init) | Rolls back only the new slot claimed by this init; handle not initialised; no callback |
+| Callbacks (exactly once) | One terminal event per accepted active async transfer/direction; none for blocking calls, zero-length, rejected starts, failed init/start rollback, idle abort |
+| Stuck DMA stop (EN not 0) | `MDRV_ERR_TIMEOUT`; never reported idle, never re-programmed, claim/clock/buffer retained |
 | Start rejected (ARG/STATE/BUSY/UNSUPPORTED) | In-flight transfer untouched |
 | `init` on initialised handle | `MDRV_ERR_STATE` |
 | Callback | ISR context, exactly one terminal event `COMPLETE/ERROR/ABORTED`, no START |

@@ -79,23 +79,66 @@ header instead of duplicated `*_port.h` prototypes.
    every field into the handle before returning, so a stack descriptor need
    not outlive the call. Only the borrowed memory buffer and the `ctx`
    pointer passed to the terminal callback must remain valid until the
-   terminal callback or abort. The buffer still follows the public DMA
-   buffer rule (`mdrv_dma_buf_check`, cache clean before TX / invalidate
-   after RX or MEM2MEM).
-8. **Init/release ordering (P1 cross-review, `64c7d32`)**: publish an owner
-   only for a handle that passed ARG/STATE/BUSY validation; roll back a
-   failed port init and clear the slot; before releasing a slot
-   (deinit/abort) mask and clear stale IRQ state (NVIC pending + peripheral
-   sources/flags) so an ISR witness cannot see a released or half-cleared
-   handle. A stale IRQ that finds an empty slot is a no-op. The critical
-   section covers only binding/lookup/release, never hardware waits or
-   callbacks.
+   terminal event is delivered (COMPLETE/ERROR/ABORTED for an accepted async
+   transfer). If a stop/abort times out with EN still set, the hardware may
+   still access the buffer: keep the buffer and `ctx` valid until a later
+   bounded retry observes EN=0 and delivers ABORTED exactly once (or the
+   transfer completes normally with its terminal callback). Never release or
+   signal safe buffer reuse before EN=0 is actually observed. The buffer still
+   follows the public DMA buffer rule (`mdrv_dma_buf_check`, cache clean before
+   TX / invalidate after RX or MEM2MEM).
+8. **Init/release ordering (P1 cross-review, `64c7d32`, clarified `70eb8e7`)**:
+   - Init: publish an owner only for a handle that passed ARG/STATE/BUSY
+     validation (and family/instance validation). A failed port init or a
+     stuck-EN timeout during init rolls back **only the new slot set by this
+     call** and starts no transfer; no callback is emitted and no claim is
+     left behind. An already-owned slot is never touched by a failed init
+     (`BUSY`).
+   - Owner lifetime: a slot stays bound for the whole initialised lifetime
+     of the handle, including across a successful `abort`. **Only a
+     successful `deinit`** (after IRQ masked/cleared, hardware quiesced and
+     EN=0 observed) releases the slot and clears the handle; `abort` never
+     releases the slot and never gates a controller clock.
+   - Release ordering: before releasing a slot on successful deinit, mask
+     and clear stale IRQ state (NVIC pending + peripheral sources/flags) and
+     observe EN=0, so an ISR witness cannot see a released or half-cleared
+     handle. Never clear the slot while an IRQ for that resource can still
+     fire. The critical section covers only binding/lookup/release, never
+     hardware waits or callbacks.
+   - A stale IRQ that finds an empty slot is a no-op.
 9. **DMA wait/reprogramming clarifications (Doxygen only, `1a9a5ca`, no API
    change)**: `mdrv_dma_init`/`mdrv_dma_start` wait bounded for channel/stream
    `EN = 0` before reprogramming and report `MDRV_ERR_TIMEOUT` instead of
    reusing or reprogramming an active channel; the controller bus clock is
    shared and gated only when the last channel/stream on that controller is
-   released.
+   released by a successful deinit (or failed-init rollback of its own claim).
+10. **Abort / deinit / stop-timeout semantics (coordinator correction,
+    `1e13b5a`)**: no public signature/ABI change.
+    - A successful `abort` stops the active async transfer, delivers ABORTED
+      once, returns `MDRV_OK`, and keeps the handle initialised with its
+      owner slot and shared controller clock held for reuse. Only a
+      successful `deinit` releases the slot/clock (last owner) and clears the
+      handle.
+    - Rejected starts (`ARG/STATE/BUSY/UNSUPPORTED`) leave the handle and any
+      in-flight transfer untouched; a failed hardware start on a non-busy
+      handle rolls back to idle with no callback. A stuck-EN timeout
+      (`MDRV_ERR_TIMEOUT`) during start/stop is never reported idle and never
+      re-programmed; `is_busy` stays true and the claim/clock are retained.
+    - Stop timeout (abort or deinit cannot observe EN=0 within the bounded
+      wait): return `MDRV_ERR_TIMEOUT`, emit **no** ABORTED yet, retain the
+      claim, clock, busy state and the borrowed buffer/ctx (the hardware may
+      still access the buffer). A later bounded retry that observes EN=0:
+      (a) if the retried operation is `abort`, delivers ABORTED exactly once
+      for the active async transfer and **keeps the handle initialised and
+      the slot/clock held** (successful abort retry); (b) if the retried
+      operation is `deinit`, delivers ABORTED exactly once (if an async user
+      transfer was active), then releases the slot, gates the controller
+      clock if it was the last owner, and clears the handle (deinit retry
+      releases only after quiescence). Buffer reuse may be signalled only
+      after EN=0 is observed. Blocking calls with a stuck stop return
+      `MDRV_ERR_TIMEOUT` with the direction still active (see `include/mdrv/
+      types.h` stop-timeout exception) and never invoke the user callback or
+      emit ABORTED.
 
 ## Consequences
 

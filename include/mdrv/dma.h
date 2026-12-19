@@ -109,16 +109,19 @@ typedef struct {
  * If the stream/channel still has EN set, the implementation performs a
  * bounded wait for EN=0 before reprogramming it (never unbounded, never
  * reprogramming an active channel). If EN does not clear within that internal
- * bound the call fails with MDRV_ERR_TIMEOUT, starts no transfer, and rolls
- * back the claim taken by this call (the slot is cleared only if this call
- * set it); the channel is never reported idle or reused.
+ * bound the call fails with MDRV_ERR_TIMEOUT, starts no transfer, emits no
+ * callback, and rolls back only the new claim taken by this call (the slot is
+ * cleared only if this call set it; an existing owner is never disturbed). The
+ * channel is never reported idle or reused, and the handle is not left
+ * initialised.
  *
  * @param d   Caller-owned handle storage.
  * @param cfg Channel configuration (copied; need not outlive the call).
  * @return MDRV_OK, MDRV_ERR_ARG (NULL, invalid channel/request), MDRV_ERR_STATE
  *         (handle already initialised), MDRV_ERR_BUSY (stream/channel already
  *         claimed by another handle), MDRV_ERR_TIMEOUT (channel did not
- *         become idle within the bounded internal wait; claim rolled back).
+ *         become idle within the bounded internal wait; new claim rolled
+ *         back, no callback).
  * @note task-safe, not ISR-safe, not reentrant per handle.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_t *cfg);
@@ -135,8 +138,12 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_
  * returns MDRV_OK. If EN does not clear within the bounded internal wait, the
  * call returns MDRV_ERR_TIMEOUT, emits no callback yet, keeps the owner slot
  * claimed and the controller clock enabled, and leaves the handle busy so a
- * later mdrv_dma_deinit()/mdrv_dma_abort() retries; the buffer stays borrowed
- * until ABORTED is eventually delivered.
+ * later mdrv_dma_deinit() retry can complete the release; the borrowed buffer
+ * stays valid until ABORTED is eventually delivered on EN=0. A deinit retry
+ * that observes EN=0 emits ABORTED once (for an accepted active async
+ * transfer), releases the slot, gates the clock if last owner and clears the
+ * handle. No callback is emitted for blocking operations, failed init/start
+ * rollback, zero-length transfers or idle abort.
  *
  * @param d Handle.
  * @return MDRV_OK, MDRV_ERR_ARG (NULL), MDRV_ERR_TIMEOUT (channel disable
@@ -170,11 +177,14 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_deinit(mdrv_dma_t *d);
  *       that non-busy handle, the failed attempt is rolled back to idle with
  *       no terminal callback; if EN cannot be cleared (stuck), MDRV_ERR_TIMEOUT
  *       is returned and the handle is NOT reported idle: the channel remains
- *       claimed and the borrowed buffer must stay valid until a later abort/
- *       deinit observes EN=0 and delivers ABORTED exactly once.
+ *       claimed, the clock is retained, and the borrowed buffer must stay
+ *       valid until a later abort/deinit retry observes EN=0 and delivers
+ *       ABORTED exactly once.
  * @note task-safe, not ISR-safe. Exactly one terminal callback is emitted per
- *       accepted transfer; starting a new transfer from inside the callback is
- *       not supported.
+ *       accepted active async transfer; no callback is emitted for rejected
+ *       starts (ARG/STATE/BUSY/UNSUPPORTED), failed init/start rollback,
+ *       blocking operations, zero-length transfers or idle abort. Starting a
+ *       new transfer from inside the callback is not supported.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_dma_start(mdrv_dma_t *d, mdrv_dma_dir_t dir, const void *mem,
                                             uint32_t periph_addr, size_t count);
@@ -198,12 +208,18 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_wait(mdrv_dma_t *d, uint32_t timeout_ms);
  * transfer was active and EN has cleared. Calling it while idle returns
  * MDRV_OK with no callback. A successful abort stops the transfer but keeps
  * the handle initialised and the owner slot/controller clock claimed so the
- * handle can be reused or deinitialised later; only mdrv_dma_deinit() releases
- * the claim. If EN does not clear within the bounded internal wait, the call
- * returns MDRV_ERR_TIMEOUT without emitting ABORTED: the transfer stays
- * marked active/stuck, the claim and clock are retained, the borrowed buffer
- * must remain valid, and a later abort/deinit retries the bounded stop and
- * delivers ABORTED exactly once when EN clears.
+ * handle can be reused or deinitialised later; only a successful
+ * mdrv_dma_deinit() releases the claim and clears the handle. If EN does not
+ * clear within the bounded internal wait, the call returns MDRV_ERR_TIMEOUT
+ * without emitting ABORTED: the transfer stays marked active/stuck, the claim
+ * and clock are retained, the borrowed buffer must remain valid, and a later
+ * abort/deinit retries the bounded stop. When the retry observes EN=0 it
+ * clears flags, emits ABORTED exactly once for the accepted active transfer
+ * and releases the buffer for reuse; a successful abort retry then keeps the
+ * handle initialised and the slot/clock claimed, while a successful deinit
+ * retry releases the slot (gating the clock if last owner) and clears the
+ * handle. No callback is emitted before EN=0 is observed or for blocking
+ * operations, failed init/start rollback or idle abort.
  *
  * @param d Handle.
  * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_TIMEOUT (channel

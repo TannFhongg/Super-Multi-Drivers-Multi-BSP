@@ -109,9 +109,14 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_init(mdrv_uart_t *u, mdrv_uart_id_t id,
  * if it was stuck). If hardware stop fails with MDRV_ERR_TIMEOUT, the call
  * returns MDRV_ERR_TIMEOUT, emits no ABORTED yet, keeps the handle
  * initialised and its owner slot claimed, leaves the borrowed buffer
- * required to stay valid, and a later deinit retries and delivers ABORTED
- * once. A successful mdrv_uart_abort() stops the active transfer(s) but keeps
- * the handle initialised and the owner slot claimed for reuse.
+ * required to stay valid, and a later deinit retry that observes EN=0 clears
+ * flags, emits ABORTED exactly once for the accepted active transfer, then
+ * releases the slot (gating the clock if last owner) and clears the handle.
+ * A successful mdrv_uart_abort() stops the active transfer(s), emits ABORTED
+ * once per active direction, and keeps the handle initialised and the owner
+ * slot claimed for reuse. No callback is emitted for failed init/start
+ * rollback, rejected starts, zero-length transfers, blocking operations or
+ * idle abort.
  *
  * @param u Handle.
  * @return MDRV_OK, MDRV_ERR_ARG (NULL), MDRV_ERR_TIMEOUT (hardware did not
@@ -221,13 +226,19 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_read_async(mdrv_uart_t *u, uint8_t *buf, 
  * only after the affected hardware has actually stopped (interrupt sources
  * masked, EN=0 observed for DMA); the callback must be ISR-safe. A successful
  * abort leaves the handle initialised and its owner slot claimed; only
- * mdrv_uart_deinit() releases the instance. If a DMA channel EN does not clear
- * within the bounded stop, returns MDRV_ERR_TIMEOUT and emits no ABORTED for
- * that direction: the transfer stays active/stuck, the borrowed buffer and
- * callback context must remain valid, and a later abort/deinit retries and
- * delivers ABORTED exactly once. Calling abort/deinit from inside a callback
- * is not supported. A blocking call in progress on the same handle is not
- * affected by abort from another context (blocking calls are not reentrant).
+ * mdrv_uart_deinit() releases the instance and clears the handle. If a DMA
+ * channel EN does not clear within the bounded stop, returns MDRV_ERR_TIMEOUT
+ * and emits no ABORTED for that direction: the transfer stays active/stuck,
+ * the borrowed buffer and callback context must remain valid, and a later
+ * abort/deinit retry that observes EN=0 releases the buffer for reuse and
+ * delivers ABORTED exactly once for that direction. The abort retry then
+ * keeps the handle initialised and the slot claimed; the deinit retry
+ * releases the slot (gating the clock if last owner) and clears the handle.
+ * No callback is emitted for blocking calls, failed init/start rollback,
+ * rejected starts, zero-length transfers or idle abort. Calling abort/deinit
+ * from inside a callback is not supported. A blocking call in progress on the
+ * same handle is not affected by abort from another context (blocking calls
+ * are not reentrant).
  *
  * @param u   Handle.
  * @param dir Direction to abort (MDRV_DIR_TX, MDRV_DIR_RX or MDRV_DIR_BOTH).

@@ -210,11 +210,17 @@ MDRV_NODISCARD mdrv_status_t mdrv_i2c_read_async(mdrv_i2c_bus_t *bus,
  * once from the calling task context with interrupts masked, only after the
  * hardware has actually stopped (bounded). Returns MDRV_OK with no callback
  * when nothing is active. A successful abort keeps the handle initialised and
- * its claim held for reuse; only a successful deinit or failed-init rollback
- * releases the claim. If the bounded stop times out, returns MDRV_ERR_TIMEOUT
- * with no ABORTED yet: the transfer stays active/stuck and the borrowed
- * buffers stay valid until a later abort/deinit retry observes the hardware
- * stopped and delivers ABORTED exactly once. Rejected starts
+ * its claim held for reuse; only a successful deinit releases the claim and
+ * clears the handle (a failed-init rollback clears only the new slot claimed
+ * by the failed init, with no callback). If the bounded stop times out,
+ * returns MDRV_ERR_TIMEOUT with no ABORTED yet: the transfer stays
+ * active/stuck and the borrowed buffers stay valid until a later abort/deinit
+ * retry observes the hardware stopped (EN=0), releases the buffer for reuse
+ * and delivers ABORTED exactly once for the accepted active async transfer.
+ * The abort retry then keeps the handle initialised and the claim held; the
+ * deinit retry releases the claim and clears the handle. No callback is
+ * emitted for blocking calls, failed init/start rollback, rejected starts,
+ * zero-length transfers or idle abort. Rejected starts
  * (ARG/STATE/BUSY/UNSUPPORTED) leave any in-flight transfer untouched.
  *
  * @param bus Handle.

@@ -86,10 +86,13 @@ typedef enum {
  * the call returns @ref MDRV_ERR_TIMEOUT and must NOT report the handle idle
  * or release the buffer: the direction stays marked active/stuck (is_busy
  * true), the owner claim/clock is retained, and the caller keeps the buffer
- * valid. A later bounded retry (abort/deinit) observes EN=0, releases the
- * buffer and, for an async user transfer, delivers ABORTED exactly once to
- * the async callback (never twice); blocking calls never invoke the user
- * callback.
+ * valid. A later bounded retry (abort/deinit) that observes EN=0 clears flags,
+ * releases the buffer for reuse (only at EN=0) and, for an accepted active
+ * async user transfer, delivers ABORTED exactly once (never twice): an abort
+ * retry keeps the handle initialised and its claim/clock held, while a deinit
+ * retry releases the slot (gating the clock if last owner) and clears the
+ * handle. Blocking calls never invoke the user callback; no callback is
+ * emitted for failed init/start rollback, rejected starts or idle abort.
  */
 
 MDRV_EXTERN_C_END

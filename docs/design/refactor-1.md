@@ -122,24 +122,32 @@ bounded EN=0 wait and shared controller clock ownership, without API signature
 changes).
 
 **Contract correction on abort/deinit/stop timeout (coordinator review):**
-- A **successful `abort`** stops the transfer, emits `ABORTED` once, and keeps
-  the handle initialised with the owner slot and shared controller clock held
-  for reuse; only a **successful `deinit`** (after hardware quiesced: IRQ
-  masked/cleared, EN=0 observed) or a **failed-init rollback** releases the
-  slot and, if last owner, gates the controller clock.
+- A **successful `abort`** stops the transfer, emits `ABORTED` exactly once
+  for the accepted active async transfer, and keeps the handle initialised
+  with the owner slot and shared controller clock held for reuse; only a
+  **successful `deinit`** (after hardware quiesced: IRQ masked/cleared, EN=0
+  observed) or a **failed-init rollback** (rolling back only the new slot that
+  the failed init claimed; no callback) releases the slot and, if last owner,
+  gates the controller clock.
 - A rejected `start` (`ARG/STATE/BUSY/UNSUPPORTED`) leaves any in-flight
   transfer untouched; a failed hardware start on a non-busy handle rolls back
-  to idle with no callback; a stuck EN (`MDRV_ERR_TIMEOUT`) is never reported
-  idle and never re-programmed.
-- On stop timeout (`abort`/`deinit` cannot clear EN within the bounded wait):
-  return `MDRV_ERR_TIMEOUT`, emit **no** `ABORTED` yet, retain the claim,
-  clock and buffer/ctx (hardware may still touch the buffer), keep the handle
-  busy; a later bounded retry that observes EN=0 releases and delivers
-  `ABORTED` **exactly once**. Never signal safe buffer reuse before EN
-  actually clears.
+  to idle with no callback; a stuck-EN timeout during **init** rolls back the
+  new slot (not initialised, no callback); a stuck EN (`MDRV_ERR_TIMEOUT`)
+  during start/stop is never reported idle and never re-programmed, with the
+  claim/clock retained.
+- On stop timeout (`abort`/`deinit` cannot observe EN=0 within the bounded
+  wait): return `MDRV_ERR_TIMEOUT`, emit **no** `ABORTED` yet, retain the
+  claim, clock and buffer/ctx (hardware may still touch the buffer), keep the
+  handle busy. A later bounded retry that observes EN=0 releases the buffer
+  for reuse (only at EN=0) and emits `ABORTED` **exactly once** for the
+  accepted active async transfer; then (a) an **abort retry** keeps the handle
+  initialised and the slot/clock held, while (b) a **deinit retry** releases
+  the slot, gates the clock if last owner and clears the handle. Blocking
+  operations, failed init/start rollback, zero-length and idle abort never
+  emit a callback. Never signal safe buffer reuse before EN actually clears.
 - These rules are recorded in `include/mdrv/dma.h`, `include/mdrv/uart.h`,
   `include/mdrv/types.h`, `src/core/irq_bindings.h`, `src/core/dma_transfer.h`,
-  ADR-0003, ADR-0015, `docs/design/api-guidelines.md`,
+  ADR-0003, ADR-0015 (items 7-10), `docs/design/api-guidelines.md`,
   `docs/design/refactor-1.md` and `REQ-ARCH-DRV-003` §2.5 (for A2 to align
   implementation and tests). No public signature/ABI change.
 
