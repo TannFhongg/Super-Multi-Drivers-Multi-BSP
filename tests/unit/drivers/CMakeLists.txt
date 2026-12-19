@@ -85,6 +85,39 @@ else()
         "(mdrv_add_backend_test or backend_test_support.c unavailable)")
 endif()
 
+# Deferred DMA completion regression tests: real portable core (dma.c), real
+# register backend + route map, and the BSP owner tables linked together so
+# mdrv_dma_irq_handler() / mdrv_dma_deferred_tick() run end-to-end against the
+# shadow CMSIS bank. No backend_test_support.c stub IRQ here; the test file
+# provides only the board_dma_addr_ok()/board_tick_ms() host stubs.
+if(COMMAND mdrv_add_backend_test AND EXISTS "${_mdrv_irq_bindings_src}")
+    foreach(_fam IN ITEMS f1 f4 h7)
+        string(TOUPPER "${_fam}" _fam_up)
+        if(NOT TARGET "mdrv_shadow_${_fam}")
+            continue()
+        endif()
+        set(_bsrc "${_mdrv_drv_src_dir}/port/${_fam}")
+        set(_core_src "${_mdrv_drv_src_dir}/dma/dma.c")
+        if(EXISTS "${_core_src}" AND EXISTS "${_bsrc}/dma_${_fam}.c" AND
+           EXISTS "${_bsrc}/dma_map_${_fam}.c" AND EXISTS "${_bsrc}/irq_dma.c")
+            mdrv_add_backend_test("test_driver_dma_deferred_${_fam}" "${_fam_up}"
+                SOURCES
+                    "${_mdrv_irq_bindings_src}"
+                    "${_core_src}"
+                    "${_bsrc}/dma_${_fam}.c"
+                    "${_bsrc}/dma_map_${_fam}.c"
+                    "${_bsrc}/irq_dma.c"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/test_driver_dma_deferred.c"
+                DEFINES
+                    MDRV_ENABLE_DMA=1
+                    MDRV_DMA_DEFINE_IRQ_HANDLERS=1
+            )
+            set_target_properties("test_driver_dma_deferred_${_fam}" PROPERTIES
+                C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        endif()
+    endforeach()
+endif()
+
 if(NOT TARGET mdrv_fake_dma_port_f1 OR NOT TARGET mdrv_fake_uart_port_f1)
     message(STATUS "mdrv driver tests: fake port targets unavailable; skipped")
     return()
