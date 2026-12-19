@@ -206,4 +206,39 @@ static inline void dma_release_claim_if_last(mdrv_dma_t *d, uint32_t ci, uint32_
     mdrv_crit_unlock(key);
 }
 
+/* Settle the handle after mdrv_dma_port_start() returned. Successful starts
+ * preserve the backend state changes (e.g. FLAG_STARTED) unless an IRQ
+ * already completed the transfer; non-timeout rejections restore the
+ * pre-start handle byte-for-byte while still ACTIVE; EN-timeout keeps the
+ * handle claimed and STUCK. */
+static void dma_start_settle(mdrv_dma_t *d, mdrv_status_t st, const dma_hdr_t *before,
+                             const mdrv_dma_port_state_t *ps,
+                             const mdrv_dma_port_state_t *ps_before) {
+    dma_hdr_t h;
+    mdrv_crit_key_t key = mdrv_crit_lock();
+    hdr_load(d, &h);
+    uint32_t now = hdr_state(&h);
+    if (st == MDRV_OK) {
+        if (now == DMA_ST_ACTIVE) {
+            ps_store(d, ps);
+        }
+    } else if (st == MDRV_ERR_TIMEOUT) {
+        if (now == DMA_ST_ACTIVE) {
+            hdr_set_state(&h, DMA_ST_STUCK);
+            now = DMA_ST_STUCK;
+        }
+        if (now == DMA_ST_STUCK) {
+            ps_store(d, ps);
+        }
+        hdr_set_last(&h, (uint32_t)MDRV_ERR_TIMEOUT);
+        hdr_store(d, &h);
+    } else if (now == DMA_ST_ACTIVE) {
+        /* Restore the pre-start handle byte-for-byte; if an IRQ already
+         * moved the handle out of ACTIVE, its newer state is kept. */
+        hdr_store(d, before);
+        ps_store(d, ps_before);
+    }
+    mdrv_crit_unlock(key);
+}
+
 #endif /* MDRV_DMA_INTERNAL_H */

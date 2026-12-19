@@ -166,12 +166,19 @@ mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_t *cfg) {
  * Returns MDRV_OK when EN was observed cleared (and sets *emit when ABORTED
  * must be delivered once), or MDRV_ERR_TIMEOUT while the channel stays
  * claimed/stuck with no callback. */
-static mdrv_status_t dma_stop_settle(mdrv_dma_t *d, mdrv_status_t stop, bool *emit) {
+static mdrv_status_t dma_stop_settle(mdrv_dma_t *d, mdrv_status_t stop,
+                                     const mdrv_dma_port_state_t *ps, bool *emit) {
     dma_hdr_t h;
     mdrv_crit_key_t key = mdrv_crit_lock();
     hdr_load(d, &h);
     uint32_t now = hdr_state(&h);
     bool stopped = (stop == MDRV_OK);
+    if ((now == DMA_ST_ACTIVE) || (now == DMA_ST_STUCK)) {
+        /* Accepted backend stop updates (e.g. IRQ pending cleared on success)
+         * are preserved; a terminal IRQ that already moved the handle to
+         * READY keeps its own newer port state. */
+        ps_store(d, ps);
+    }
     if (stopped) {
         if ((now == DMA_ST_ACTIVE) || (now == DMA_ST_STUCK)) {
             *emit = true;
@@ -217,7 +224,7 @@ static mdrv_status_t dma_stop_flow(mdrv_dma_t *d, bool *was_init) {
 
     mdrv_status_t stop = mdrv_dma_port_stop(&ps, DMA_STOP_TIMEOUT_MS);
     bool emit = false;
-    mdrv_status_t result = dma_stop_settle(d, stop, &emit);
+    mdrv_status_t result = dma_stop_settle(d, stop, &ps, &emit);
     if (emit && (cb != NULL)) {
         cb(d, MDRV_EVENT_ABORTED, MDRV_ERR_ABORTED, ctx);
     }
@@ -256,13 +263,10 @@ mdrv_status_t mdrv_dma_deinit(mdrv_dma_t *d) {
     if (!dma_slot_from_desc(desc, &ci, &si)) {
         return MDRV_ERR_STATE;
     }
-    /* ADR-0015 release ordering: mask/clear stale IRQ state and disable the
-     * channel before the owner slot is cleared. */
-    /* ADR-0015 release ordering: mask/clear stale IRQ state and disable the
-     * channel before the owner slot is cleared. The port teardown may wait
-     * (bounded EN=0 in register backends), so it must run with the critical
-     * lock released; the owner slot still resolves to this handle throughout,
-     * so any stale IRQ observes valid state until teardown completes. */
+    /* ADR-0015: mask/clear stale IRQ and disable the channel before the
+     * slot is cleared. port_deinit may wait (bounded EN=0), so it runs with
+     * the critical lock released; the slot still resolves this handle so a
+     * stale IRQ observes valid state until teardown completes. */
     mdrv_dma_port_state_t ps;
     key = mdrv_crit_lock();
     ps_load(d, &ps);
@@ -378,43 +382,24 @@ static mdrv_status_t dma_start_run(mdrv_dma_t *d, const dma_start_req_t *rq) {
     if (st != MDRV_OK) {
         return st;
     }
-    /* Re-check and commit the READY -> ACTIVE transition atomically under the
-     * lock so two tasks cannot both start on the same handle. */
     dma_hdr_t h;
+    dma_hdr_t before;
+    mdrv_dma_port_state_t ps;
+    mdrv_dma_port_state_t ps_before;
     mdrv_crit_key_t key = mdrv_crit_lock();
     hdr_load(d, &h);
     if (!hdr_is_init(&h) || (hdr_state(&h) != DMA_ST_READY)) {
         mdrv_crit_unlock(key);
         return hdr_is_init(&h) ? MDRV_ERR_BUSY : MDRV_ERR_STATE;
     }
-    dma_hdr_t before = h;
-    mdrv_dma_port_state_t ps;
+    before = h;
+    ps_load(d, &ps);
+    ps_before = ps;
     dma_start_commit_init(&h, rq);
     hdr_store(d, &h);
-    ps_load(d, &ps);
     mdrv_crit_unlock(key);
     st = mdrv_dma_port_start(&ps, rq->dir, rq->mem, rq->periph_addr, rq->count);
-    key = mdrv_crit_lock();
-    hdr_load(d, &h);
-    if (st != MDRV_OK) {
-        if (st == MDRV_ERR_TIMEOUT) {
-            /* EN did not clear: the channel was not restarted. Keep the handle
-             * claimed and busy/STUCK so the borrowed buffer stays owned until
-             * a later abort/deinit observes EN=0 and delivers ABORTED. */
-            if (hdr_state(&h) == DMA_ST_ACTIVE) {
-                hdr_set_state(&h, DMA_ST_STUCK);
-            }
-            hdr_set_last(&h, (uint32_t)MDRV_ERR_TIMEOUT);
-            hdr_store(d, &h);
-        } else if (hdr_state(&h) == DMA_ST_ACTIVE) {
-            /* Rejected port start: no transfer was accepted and no terminal
-             * IRQ can have completed one while hardware was never enabled;
-             * restore the pre-start handle byte-for-byte. If an IRQ already
-             * moved the handle out of ACTIVE, keep that newer state. */
-            hdr_store(d, &before);
-        }
-    }
-    mdrv_crit_unlock(key);
+    dma_start_settle(d, st, &before, &ps, &ps_before);
     return st;
 }
 
