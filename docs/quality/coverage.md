@@ -57,3 +57,14 @@ Owned by Agent 3 (Quality). Implements `03_AGENT_QUALITY.md` §5.4.
   ```bash
   python tools/update_coverage_baseline.py --summary reports/coverage/function-summary.json --phase P1 --commit <sha>
   ```
+
+## 4. P1 Interim Port Measurement Note (2026-12-19)
+
+- With A3 support commits `88e2374`/`4f5c733`, real F1/F4/H7 backends are compiled and
+  exercised against the shadow CMSIS bank (`test_port_backend_{f1,f4,h7}`), so `src/port/**`
+  coverage reflects real backend code (interim `86.97%` line / `87.69%` branch in the combined
+  scratch overlay). Portable coverage remains `95.50%` line / `80.69%` branch with core module
+  `94.17%` / `100.00%` and baud math `18/18` branches.
+- `ci/coverage-baseline.json` is intentionally **not** re-baselined until A2's fixed code and
+  regression tests land; the existing baseline still enforces the core ratchet (`94.17%` line,
+  `100%` branch) and P1 portable floor (`75%` line).
