@@ -22,6 +22,7 @@
 #include "mdrv/caps.h"
 #include "board_config.h"
 #include "core/crit.h"
+#include "core/irq_bindings.h"
 #include "core/timeout.h"
 #include "port/common/reg.h"
 #include "port/common/rcc_periph.h"
@@ -133,6 +134,13 @@ static GPIO_TypeDef *const g_gpio_ports[5] = {GPIOA, GPIOB, GPIOC, GPIOD, GPIOE}
 
 void SysTick_Handler(void);
 
+/* Optional weak reference to the A2 DMA deferred-completion tick hook
+ * (ADR-0015 item 11): resolves to the strong definition when linked and is
+ * NULL (skipped) until A2 implements it. Never referenced when DMA is off. */
+#if defined(MDRV_ENABLE_DMA) && MDRV_ENABLE_DMA && (defined(__GNUC__) || defined(__clang__))
+void mdrv_dma_deferred_tick(void) MDRV_WEAK;
+#endif
+
 /* ---------------- platform hooks (core/crit.h, core/timeout.h) ---------------- */
 
 mdrv_crit_key_t mdrv_crit_lock(void) {
@@ -151,6 +159,11 @@ uint32_t mdrv_tick_now_ms(void) {
 
 void SysTick_Handler(void) {
     g_tick_ms++;
+#if defined(MDRV_ENABLE_DMA) && MDRV_ENABLE_DMA && (defined(__GNUC__) || defined(__clang__))
+    if (mdrv_dma_deferred_tick != NULL) {
+        mdrv_dma_deferred_tick();
+    }
+#endif
 }
 
 /* ---------------- helpers ---------------- */

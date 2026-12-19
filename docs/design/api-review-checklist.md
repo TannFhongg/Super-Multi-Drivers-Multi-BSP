@@ -76,9 +76,52 @@ peripheral; mark `PASS` / `N/A` (with reason) / `FAIL` (blocks freeze).
   2. **UART timing clarification (P1)**: ADR-0013 settles 16x oversampling and
      the exact <= 2 % baud error rule; `uart.h` Doxygen updated without a
      signature/ABI change. Runtime conformance still needs A2's P1 driver tests.
-  3. **No P1 driver code in this review**: Section B runtime semantics and
-     `_Static_assert(sizeof(port_state) <= sizeof(priv))` cannot be executed
-     until A2's `src/{dma,uart,...}` and `src/port/<family>/` land and are
-     cross-reviewed (deferred; see `docs/design/refactor-1.md`).
-  3. **Automated A3 checks not yet covering `*_DEFAULT` or ABI layout**: `check_headers.py` only includes headers without macro instantiation (A3 scope), and `tests/static/abi/` automated `sizeof`/`alignof` tests are deferred to P1+ (`tests/static/abi/README.md`).
-  4. **Tools/platforms absent in local run**: Clang / `clang-tidy` / `cppcheck` / `doxygen` / `lizard` / `gcovr`, Docker / remote GitHub CI, and hardware HIL (`UNTESTED-HW`).
+  3. **P1 cross-review of A2 `64d5e81` + A3 `d0712ef` (corrected evidence,
+     2026-12-19)**: headers were NOT changed in signature/ABI by A2/A3
+     (`include/mdrv/**` diff empty). A1 clarified Doxygen only: `dma.h`/
+     `uart.h`/`types.h` (bounded EN=0 wait, shared controller clock ownership,
+     abort keeps claim/clock, deinit releases only after hardware quiesced,
+     stop-timeout: no ABORTED yet and buffer stays borrowed until a bounded
+     retry observes EN=0 then delivers ABORTED exactly once, rejected starts
+     leave in-flight transfer untouched). Fresh overlay (`c18ff53`+`64d5e81`+
+     `d0712ef` only): **45/48 CTest** (3 fails: `test_port_backend_{f1,f4,h7}`
+     — parity M bits, UART init NVIC enable, DMDIS direct mode), portable P1
+     95.5 % line (997/1044) / 80.69 % branch (468/580), port 86.97 % line
+     (1148/1320) / 87.69 % branch (620/707), baud math 100 % branch, 6/6
+     presets, ABI defaults C11+C++17 pass, `_Static_assert` handle sizes pass.
+     An earlier 45/45 run omitted the backend targets and quoted port 100 %
+     from a smaller coverage set; those figures are superseded. Runtime
+     review found open defects (coordinator scenarios 1-8, QA REQ-QA-DRV-003,
+     A1 REQ-ARCH-DRV-003) — see `docs/design/refactor-1.md` §3a; P1 is **not
+     accepted** until A2 fixes and re-review passes.
+  4. **Automated A3 checks now cover `*_DEFAULT` and ABI layout**: A3 added
+     `tests/static/abi/abi_defaults_check.{c,cpp}` (6 CTest entries for
+     F1/F4/H7 × C11/C++17); `check_headers.py` still only includes headers
+     without macro instantiation (covered by the ABI tests).
+  5. **Tools/platforms absent in local run**: Clang / `clang-tidy` /
+     `cppcheck` / `doxygen` / `gcovr`; local coverage is collected via
+     `tools/collect_gcov.py` (gcov JSON, local GCC 16.1.0). Docker / remote
+     GitHub CI and hardware HIL (`UNTESTED-HW`) were not run.
+  6. **Refactor #1 final re-review (2026-12-20, snapshot `review-queue12`)**:
+     supersedes the P1 NOT-accepted status in item 3 above (historical
+     `64d5e81`/`d0712ef` evidence preserved). Public v0.1.0 header signatures
+     and ABI remain unchanged; `hostres.log` passes **57/57** (including
+     `static_public_headers_{f1,f4,h7}`, `static_abi_defaults_{f1,f4,h7}_{c11,cpp17}`,
+     `static_negative_compile`, `test_port_backend_{f1,f4,h7}`,
+     `test_driver_backend_{dma,uart}_{f1,f4,h7}`,
+     `test_driver_dma_deferred_{f1,f4,h7}` 8/8 × 3, and
+     `test_driver_{dma,uart}_core_{f1,f4,h7}`). Private contracts added by A1
+     are aligned: `mdrv_dma_check_uart_route()` (`src/core/dma_transfer.h`,
+     `25faa42`) is implemented in `src/dma/dma.c` and called from
+     `src/uart/uart.c`, and `mdrv_dma_deferred_tick()` (`src/core/irq_bindings.h`,
+     `287543f`) matches `src/dma/dma_port.h` and `dma_deferred_tick_impl()`.
+     DMA and UART runtime contracts are now host/shadow-register verified
+     (SPI/I2C/CAN remain P2–P3 runtime-untested); **Refactor #1 PASS (closed)**
+     per `docs/design/refactor-1.md` §8. Coordinator also verified 18/18
+     `-DMDRV_WERROR=ON` Arm builds on `review-queue12`, ELF `nm` strong
+     default DMA/UART vectors vs weak IRQ-off vectors with
+     `mdrv_dma_deferred_tick()` linked when DMA is on and absent when off, and
+     all 338 tracked files matching reviewed sources. Non-API remaining items:
+     DevEBox OQ-21 / `UNTESTED-HW`, coordinator final P1 merge sign-off,
+     `ci/coverage-baseline.json` re-baseline, and CI/Linux sanitizer/lint
+     gates.
