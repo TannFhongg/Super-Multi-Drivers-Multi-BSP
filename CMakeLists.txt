@@ -40,29 +40,6 @@ set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE OFF)
 
-# ---------------------------------------------------------------------------
-# Quality modules owned by A3 (consumed here; optional until they land)
-# ---------------------------------------------------------------------------
-if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/cmake/warnings.cmake")
-  include(warnings)
-else()
-  # Fallback until A3's cmake/warnings.cmake is present (P0 bootstrap only).
-  message(STATUS "mdrv: cmake/warnings.cmake not found; using internal minimal warning flags")
-  add_library(mdrv_warnings INTERFACE)
-  add_library(mdrv::warnings ALIAS mdrv_warnings)
-  target_compile_options(mdrv_warnings INTERFACE
-    $<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-Wpedantic;-Wconversion;-Wsign-conversion;-Wshadow;-Wstrict-prototypes;-Wmissing-prototypes;-Wundef;-Wvla;-Wfloat-equal;-Wswitch-enum>
-  )
-  if(MDRV_WERROR)
-    target_compile_options(mdrv_warnings INTERFACE $<$<COMPILE_LANGUAGE:C>:-Werror>)
-  endif()
-endif()
-if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/cmake/sanitizers.cmake")
-  include(sanitizers)
-endif()
-if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/cmake/coverage.cmake")
-  include(coverage)
-endif()
 include(caps)
 include(boards)
 
@@ -72,6 +49,10 @@ include(boards)
 set(MDRV_CROSS_BUILD OFF)
 if(CMAKE_CROSSCOMPILING OR (MDRV_BOARD AND NOT MDRV_BOARD STREQUAL "host"))
   set(MDRV_CROSS_BUILD ON)
+endif()
+
+if(MDRV_BUILD_TESTS AND MDRV_CROSS_BUILD)
+  message(FATAL_ERROR "MDRV_BUILD_TESTS=ON is host-only and cannot be combined with a board cross build")
 endif()
 
 if(MDRV_CROSS_BUILD)
@@ -92,6 +73,50 @@ else()
   endif()
 endif()
 string(TOUPPER "${MDRV_FAMILY}" MDRV_FAMILY_UP)
+
+# ---------------------------------------------------------------------------
+# Host C++17 setup (must precede warnings/sanitizers/coverage so CXX probes run)
+# ---------------------------------------------------------------------------
+if(MDRV_BUILD_TESTS)
+  # C++17 is needed for the public-header compatibility checks and the C++17
+  # harness tests owned by A3 (tests/CMakeLists.txt only adds them when CXX is loaded).
+  enable_language(CXX)
+  set(CMAKE_CXX_STANDARD 17)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(CMAKE_CXX_EXTENSIONS OFF)
+endif()
+
+# ---------------------------------------------------------------------------
+# Quality modules owned by A3 (consumed here; optional until they land)
+# ---------------------------------------------------------------------------
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/cmake/warnings.cmake")
+  include(warnings)
+else()
+  # Fallback until A3's cmake/warnings.cmake is present (P0 bootstrap only).
+  message(STATUS "mdrv: cmake/warnings.cmake not found; using internal minimal warning flags")
+  add_library(mdrv_warnings INTERFACE)
+  add_library(mdrv::warnings ALIAS mdrv_warnings)
+  target_compile_options(mdrv_warnings INTERFACE
+    $<$<COMPILE_LANGUAGE:C>:-Wall;-Wextra;-Wpedantic;-Wconversion;-Wsign-conversion;-Wshadow;-Wstrict-prototypes;-Wmissing-prototypes;-Wundef;-Wvla;-Wfloat-equal;-Wswitch-enum>
+  )
+  if(MDRV_BUILD_TESTS)
+    target_compile_options(mdrv_warnings INTERFACE
+      $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra;-Wpedantic;-Wconversion;-Wsign-conversion;-Wshadow;-Wundef;-Wvla;-Wfloat-equal;-Wswitch-enum>
+    )
+  endif()
+  if(MDRV_WERROR)
+    target_compile_options(mdrv_warnings INTERFACE
+      $<$<COMPILE_LANGUAGE:C>:-Werror>
+      $<$<COMPILE_LANGUAGE:CXX>:-Werror>
+    )
+  endif()
+endif()
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/cmake/sanitizers.cmake")
+  include(sanitizers)
+endif()
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/cmake/coverage.cmake")
+  include(coverage)
+endif()
 
 # ---------------------------------------------------------------------------
 # Generated per-family mdrv/caps.h (REQ-QA-ARCH-003: no generic include/mdrv/caps.h)
@@ -258,15 +283,6 @@ endif()
 # Host tests (A3 owns tests/CMakeLists.txt)
 # ---------------------------------------------------------------------------
 if(MDRV_BUILD_TESTS)
-  if(MDRV_CROSS_BUILD)
-    message(FATAL_ERROR "MDRV_BUILD_TESTS=ON is host-only and cannot be combined with a board cross build")
-  endif()
-  # C++17 is needed for the public-header compatibility checks and the C++17
-  # harness tests owned by A3 (tests/CMakeLists.txt only adds them when CXX is loaded).
-  enable_language(CXX)
-  set(CMAKE_CXX_STANDARD 17)
-  set(CMAKE_CXX_STANDARD_REQUIRED ON)
-  set(CMAKE_CXX_EXTENSIONS OFF)
   enable_testing()
   add_subdirectory(tests)
 endif()
