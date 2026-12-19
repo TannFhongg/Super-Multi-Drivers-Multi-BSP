@@ -147,7 +147,7 @@ changes).
 
 - No public header signature/ABI was changed by A2 or A3; `include/mdrv/**`
   diff vs base is empty. A1 clarified `include/mdrv/dma.h`/`uart.h`/`types.h`
-  Doxygen only (`1a9a5ca` and coordinator correction commit). Examples use
+  Doxygen only (`1a9a5ca` and coordinator correction `1e13b5a`). Examples use
   public API only; `_Static_assert` handle-size checks exist in
   `dma.c`/`uart_internal.h` and ABI defaults tests pass F1/F4/H7 in C11 and
   C++17 (all 6 ABI targets pass inside the 45/48 CTest run; only the
@@ -328,6 +328,6 @@ When `agent/a2-p1` and `agent/a3-p1` have commits:
 - A1-only tree (without A2/A3 overlay): 6/6 presets, 15/15 CTest,
   `quality_gate --preset ci` 37/37 at `9359799`. A1 follow-up commits
   `64c7d32` (private header contract docs), `1a9a5ca` (`dma.h` Doxygen),
-  `c0a8606` (review/REQs) and the coordinator contract-correction commit
-  (`dma.h`/`uart.h`/`types.h`/core headers/ADR-0003/ADR-0015/api-guidelines)
+  `c0a8606` (review/REQs) and the coordinator contract-correction commit `1e13b5a`
+  (`dma.h`/`uart.h`/`types.h`/`spi.h`/`i2c.h`/core headers/ADR-0003/ADR-0015/api-guidelines)
   pass `check_headers` (C11 + C++17) and host tests on the A1 tree.
