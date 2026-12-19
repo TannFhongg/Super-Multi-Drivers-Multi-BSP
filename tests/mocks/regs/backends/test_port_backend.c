@@ -1140,6 +1140,26 @@ static void test_uart3_extra_instance(void) {
 }
 #endif
 
+static void test_uart_init_nvic_enable(void) {
+    mdrv_uart_config_t cfg;
+    mdrv_uart_baud_t baud = uart_baud_115200();
+    mdrv_uart_port_state_t ps;
+    mdrv_host_hook_entry_t call;
+
+    shadow_reset_attach();
+    (void)memset(&ps, 0, sizeof(ps));
+    uart_cfg_default(&cfg, MDRV_UART_FMT_8N1);
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_uart_port_init(&ps, T_UART, &cfg, &baud));
+    /* uart_port.h contract: init enables the NVIC line. */
+    MDRV_TEST_ASSERT_TRUE(mdrv_host_hooks_op_count(MDRV_HOST_HOOK_NVIC_ENABLE_IRQ) >= 1U);
+    MDRV_TEST_ASSERT_TRUE(mdrv_host_hooks_last_nvic_call(&call));
+    MDRV_TEST_ASSERT_EQ_U32(T_UART_IRQN, call.irqn);
+    mdrv_uart_port_deinit(&ps);
+    MDRV_TEST_ASSERT_TRUE(mdrv_host_hooks_op_count(MDRV_HOST_HOOK_NVIC_DISABLE_IRQ) >= 1U);
+    MDRV_TEST_ASSERT_TRUE(mdrv_host_hooks_op_count(MDRV_HOST_HOOK_NVIC_CLEAR_PENDING) >= 1U);
+    MDRV_TEST_ASSERT_EQ_SIZE(0U, mdrv_reg_shim_oob_count());
+}
+
 int main(void) {
     const mdrv_test_case_t cases[] = {
         {"dma_map_and_validate", test_dma_map_and_validate},
@@ -1161,6 +1181,7 @@ int main(void) {
         {"format_9E1", test_format_9E1},
         {"format_9O1", test_format_9O1},
         {"uart_init_validation_and_clock", test_uart_init_validation_and_clock},
+        {"uart_init_nvic_enable", test_uart_init_nvic_enable},
         {"uart_status_clear_and_tx", test_uart_status_clear_and_tx},
         {"uart_irq_dma_control_and_addresses", test_uart_irq_dma_control_and_addresses},
         {"uart_host_dma_address_safety", test_uart_host_dma_address_safety},
