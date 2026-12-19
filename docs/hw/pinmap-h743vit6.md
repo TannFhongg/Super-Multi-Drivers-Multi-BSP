@@ -1,5 +1,15 @@
 # Pinmap — H743VIT6 (STM32H743VIT6, LQFP100)
 
+> **Board identity (P1, ADR-0010)**: the physical H743 board is a **DevEBox
+> STM32H743VIT6** board, not the WeAct CoreBoard assumed in P0. The MCU package is
+> LQFP100, so the LQFP100 bonding analysis below still applies. However the DevEBox
+> schematic has not been inspected in-repo: the HSE crystal value (P0 config keeps
+> 25 MHz), LED (P0 keeps PE3 active-high, user-confirmed blink), whether an on-board
+> USB-UART bridge exists and which pins it uses (PA9/PA10 USART1 default vs another
+> UART), and header pinout are **unverified** (OQ-21). `board_pinmux` keeps the LQFP100
+> default pins (USART1 PA9 TX / PA10 RX AF7) for the P1 UART example; treat as
+> `UNTESTED-HW` until a DevEBox schematic or HIL log confirms routing.
+
 Sources: DS12110 Rev 11 Table 9 (pin/ball definition, LQFP100 column) and Table 10
 (alternate functions AF0..AF15, pages 90–101); RM0433 Rev 9 §11 (GPIO, `GPIOx_AFRL/AFRH`,
 `GPIOx_MODER`). GPIO is configured by the BSP (`board_pinmux`); this file is the

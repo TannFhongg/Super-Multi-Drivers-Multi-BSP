@@ -196,3 +196,26 @@ Hardware reachability (RM0433 §2.1 Table 3 "Bus-master-to-bus-slave interconnec
   driver's conflict detection must be table-driven per channel.
 - OQ-09: confirm Table 128 (DMAMUX2) contents if BDMA becomes in-scope.
 - OQ-22: SRAM4 reachability vs mdrv allocation policy (see §4).
+
+## 6. P1 implementation notes (backend code)
+
+Encoded in `src/port/<family>/dma_map_<family>.c` (UART routes) and
+`src/dma/dma.c` (claim/conflict):
+
+- **F1** (`dma_map_f1.c`): USART1 TX ch4 / RX ch5; USART2 TX ch7 / RX ch6;
+  USART3 TX ch2 / RX ch3 (RM0008 Table 78). Conflict = same `(ctrl=0, channel)`
+  owned by two `mdrv_dma_t` handles; second `mdrv_dma_init` returns
+  `MDRV_ERR_BUSY` (`mdrv_dma_owners[ctrl][channel]`, channel 1..7).
+- **F4** (`dma_map_f4.c`): USART1 TX DMA2 s7 ch4 / RX DMA2 s2 ch4; USART2 TX DMA1
+  s6 ch4 / RX DMA1 s5 ch4; USART6 TX DMA2 s6 ch5 / RX DMA2 s1 ch5 (RM0383
+  Tables 27/28). Conflict = same `(ctrl, stream)` regardless of CHSEL; MEM2MEM is
+  DMA2-only and rejected on DMA1 (`MDRV_ERR_UNSUPPORTED`, RM0383 §9.3.6).
+- **H7** (`dma_map_h7.c`): USART1-4 on DMA1 streams 0..7 (pairs), UART5-8 on DMA2
+  streams 0..7; DMAMUX1 request lines 41/42, 43/44, 45/46, 63/64, 65/66, 71/72,
+  79/80, 81/82 RX/TX (RM0433 Table 124). Conflict = same `(ctrl, stream)`; the
+  request line is per-source and any free stream can take it. `DMA_SxCR.TRBUFF`
+  (bit 20) set for USART/UART lines (ES0392 §2.20.4).
+- All three backends program direct mode (F4/H7 FCR `DMDIS=1`) and use only the
+  configured width (8/16/32-bit) with memory increment; peripheral increment off
+  except MEM2MEM (source address in `CPAR`/`PAR`, peripheral increment on). The `dma_mem2mem` example uses F1 DMA1 ch1, F4 DMA2
+  stream 0, H7 DMA1 stream 0 (request 0 = no request).
