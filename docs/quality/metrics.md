@@ -19,3 +19,11 @@ Owned by Agent 3 (Quality). Updated at the end of each phase using verified tool
 - **Skipped / Unverified Locally**: Docker CI build/pull and remote CI (skipped per directive), `clang`, `clang-tidy`, `clang-format`, `cppcheck`, `lizard`, `gcovr`, `doxygen`, host ASan/UBSan.
 - **Portable Code Coverage**: N/A in P0 (`gcovr` not installed locally; baseline initialized at 0.0%).
 - **Hardware Status**: `UNTESTED-HW` (no physical hardware execution in P0).
+
+## Phase P0 Follow-Up: Compiler Version Probe Fix (2026-12-19)
+
+- **`tools/check_tool_versions.py`**: Updated `gcc` and `arm-none-eabi-gcc` probes from `--version` to `-dumpfullversion -dumpversion`, preserving all thresholds in `ci/toolchain-versions.env`.
+- **Focused Verification**:
+  - `tools/check_tool_versions.py --mode local --json`: `rc=0` with `C:/msys64/ucrt64/bin` first on `PATH` (`gcc` = `16.1.0`, `arm-none-eabi-gcc` = `15.2.1`) and default `PATH` (`gcc` = `11.5.0`, `arm-none-eabi-gcc` = `15.2.1`).
+  - `ruff` (`ci/ruff.toml`): `0` errors; `mypy --strict` (`ci/mypy.ini`): `24` files clean.
+  - `pytest -p no:cacheprovider tests/unit/tools/test_symbols_size_coverage_versions.py -v`: `8/8` passed.
