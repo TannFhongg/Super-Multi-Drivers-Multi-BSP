@@ -70,7 +70,12 @@
    channel is released and references `mdrv_dma_port_release_clock()`, which is not
    declared or implemented anywhere. Implement owner-count-aware clock gating or fix
    the contract/header consistently with A1/A3.
-6. **Minor**: `src/port/h7/irq_dma.c:1` header comment is a copy of F4 ("F4 DMA1/DMA2"
+6. **UART init does not enable NVIC line** — `uart_port.h:89-92` states
+   `mdrv_uart_port_init()` enables the NVIC line; `uart_v1.c:110-134` and
+   `uart_v2.c:170-201` never call `nvic_enable_irq()` (the fake port does, so host
+   tests hide the mismatch). Add the NVIC enable in both backends (or update the
+   contract/fake consistently) and verify with a shadow NVIC-hook assertion.
+7. **Minor**: `src/port/h7/irq_dma.c:1` header comment is a copy of F4 ("F4 DMA1/DMA2"
    and RM0383 references).
 
 ## 3. Portable Core / UART Defects (coordinator reproduced; add regressions)
