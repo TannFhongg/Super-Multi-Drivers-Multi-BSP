@@ -7,7 +7,7 @@
 | Board | Debug / Release | Flash Release | RAM theo linker | Clock mục tiêu |
 |---|---|---:|---:|---:|
 | BluePill F103 | Đạt / Đạt | 1.932 B | 1.056 B | 72 MHz |
-| BlackPill F411 | Đạt / Đạt, CAN tắt | 2.404 B | 1.056 B | 100 MHz |
+| BlackPill F411 | Đạt / Đạt, CAN tắt, bản sửa `b776058` | 2.488 B | 1.056 B | 100 MHz |
 | H743VIT6 | Đạt / Đạt | 3.376 B | 1.056 B DTCM | 480 MHz |
 
 - Đã tích hợp và review [A1](docs/handoff/A1-P0.md) đến `ab8eeb4`, [A2](docs/handoff/A2-P0.md) đến `18b2cfa` và [A3](docs/handoff/A3-P0.md) đến `1b06fdd`. Đã đối chiếu 9 yêu cầu giữa các agent. Sáu cấu hình nháy LED tạo đủ 24 tệp ELF, BIN, HEX và MAP. Cả 6 bảng vector đều khớp với ELF về đỉnh stack, Reset và SysTick.
@@ -16,7 +16,8 @@
 
 ## Phần còn thiếu và rủi ro
 
-- **Phản hồi phần cứng của người dùng** — BluePill đạt các bước đã thử. BlackPill và DevEBox H743 được báo đang dùng HSI. Cần đọc giá trị RCC_CR, SWS, PLLSRC và SysTick LOAD trên cùng lần chạy để xác nhận. Đang rà soát thứ tự chờ VOSRDY trên F411. H743 thực tế là DevEBox, khác [giả định WeAct](docs/adr/ADR-0010-board-identity-assumptions.md), cần xác minh revision, HSE, nguồn và LED. Chưa gắn nhãn HIL-OK khi thiếu log theo commit.
+- **Phần cứng** — BluePill đạt theo người dùng. DevEBox H743 có `HSEON=HSERDY=1`. Cần xác nhận nguồn SYSCLK, đầu vào PLL, revision và chân LED vì board khác [giả định WeAct](docs/adr/ADR-0010-board-identity-assumptions.md). Chưa gắn nhãn HIL-OK khi thiếu log theo commit.
+- **BlackPill F411** — Người dùng báo vẫn chạy HSI trên bản trước. Bản `b776058` chuyển bước chờ VOSRDY đến sau khi bật PLL. Debug và Release đã build lại với `-Werror` và qua kiểm tra symbol. Kết quả 37/37 ở trên thuộc bản trước. Cần thử lại trên board và ghi giá trị thực của RCC_CR, RCC_PLLCFGR, RCC_CFGR và SysTick LOAD trong cùng lần chạy.
 - **Phạm vi API** — [Bảng review](docs/design/api-review-checklist.md) bao gồm 5 ngoại vi × 11 tiêu chí. [ADR-0008](docs/adr/ADR-0008-can-scope-v01.md) chốt CAN Classic trên F1 và H7, tắt CAN trên F411. Các driver ngoại vi mới có hợp đồng API và tài liệu nền. Hành vi truyền nhận, timeout, ngắt và DMA cần kiểm chứng khi triển khai.
 - **Giới hạn kiểm tra** — Theo phạm vi cục bộ, chưa chạy Docker hoặc CI từ xa. Chưa có kết quả clang-tidy, clang-format, cppcheck, Doxygen, lizard hay gcovr. MinGW hiện tại chưa chạy được ASan/UBSan.
 
