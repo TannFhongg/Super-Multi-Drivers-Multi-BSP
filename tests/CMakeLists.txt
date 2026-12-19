@@ -53,27 +53,33 @@ endif()
 set(MDRV_PORT_COMMON_DIR "${_mdrv_default_port_common_dir}" CACHE PATH
     "Optional path to A2 src/port/common headers for host register/port tests")
 
-set(_mdrv_default_dma_port_inc_dir "")
-if(EXISTS "${MDRV_REPO_ROOT}/src/dma/dma_port.h")
-    set(_mdrv_default_dma_port_inc_dir "${MDRV_REPO_ROOT}/src/dma")
-endif()
-set(MDRV_DMA_PORT_INCLUDE_DIR "${_mdrv_default_dma_port_inc_dir}" CACHE PATH
-    "Optional path containing corrected src/dma/dma_port.h for fake DMA port targets")
+# Keep explicit user overrides separate from per-configure auto-discovery so
+# absent -> present -> absent header transitions never leave stale cache entries.
+set(MDRV_DMA_PORT_INCLUDE_DIR "" CACHE PATH
+    "Optional explicit override path containing dma_port.h (empty = auto-detect src/dma)")
+set(MDRV_UART_PORT_INCLUDE_DIR "" CACHE PATH
+    "Optional explicit override path containing uart_port.h (empty = auto-detect src/uart)")
 
-set(_mdrv_default_uart_port_inc_dir "")
-if(EXISTS "${MDRV_REPO_ROOT}/src/uart/uart_port.h")
-    set(_mdrv_default_uart_port_inc_dir "${MDRV_REPO_ROOT}/src/uart")
+set(_mdrv_resolved_dma_port_inc_dir "")
+if(MDRV_DMA_PORT_INCLUDE_DIR)
+    if(NOT EXISTS "${MDRV_DMA_PORT_INCLUDE_DIR}/dma_port.h")
+        message(FATAL_ERROR
+            "MDRV_DMA_PORT_INCLUDE_DIR does not contain dma_port.h: ${MDRV_DMA_PORT_INCLUDE_DIR}")
+    endif()
+    set(_mdrv_resolved_dma_port_inc_dir "${MDRV_DMA_PORT_INCLUDE_DIR}")
+elseif(EXISTS "${MDRV_REPO_ROOT}/src/dma/dma_port.h")
+    set(_mdrv_resolved_dma_port_inc_dir "${MDRV_REPO_ROOT}/src/dma")
 endif()
-set(MDRV_UART_PORT_INCLUDE_DIR "${_mdrv_default_uart_port_inc_dir}" CACHE PATH
-    "Optional path containing corrected src/uart/uart_port.h for fake UART port targets")
 
-if(MDRV_DMA_PORT_INCLUDE_DIR AND NOT EXISTS "${MDRV_DMA_PORT_INCLUDE_DIR}/dma_port.h")
-    message(FATAL_ERROR
-        "MDRV_DMA_PORT_INCLUDE_DIR does not contain dma_port.h: ${MDRV_DMA_PORT_INCLUDE_DIR}")
-endif()
-if(MDRV_UART_PORT_INCLUDE_DIR AND NOT EXISTS "${MDRV_UART_PORT_INCLUDE_DIR}/uart_port.h")
-    message(FATAL_ERROR
-        "MDRV_UART_PORT_INCLUDE_DIR does not contain uart_port.h: ${MDRV_UART_PORT_INCLUDE_DIR}")
+set(_mdrv_resolved_uart_port_inc_dir "")
+if(MDRV_UART_PORT_INCLUDE_DIR)
+    if(NOT EXISTS "${MDRV_UART_PORT_INCLUDE_DIR}/uart_port.h")
+        message(FATAL_ERROR
+            "MDRV_UART_PORT_INCLUDE_DIR does not contain uart_port.h: ${MDRV_UART_PORT_INCLUDE_DIR}")
+    endif()
+    set(_mdrv_resolved_uart_port_inc_dir "${MDRV_UART_PORT_INCLUDE_DIR}")
+elseif(EXISTS "${MDRV_REPO_ROOT}/src/uart/uart_port.h")
+    set(_mdrv_resolved_uart_port_inc_dir "${MDRV_REPO_ROOT}/src/uart")
 endif()
 
 set(_mdrv_default_core_src_dir "")
@@ -460,7 +466,7 @@ function(mdrv_add_fake_dma_test target_name family)
     mdrv_add_host_test(${target_name}
         SOURCES ${ARG_SOURCES}
         LIBS "mdrv_fake_dma_port_${_fam_low}" ${ARG_LIBS}
-        INCLUDES "${MDRV_FAKE_PORT_DIR}" "${MDRV_DMA_PORT_INCLUDE_DIR}"
+        INCLUDES "${MDRV_FAKE_PORT_DIR}" "${_mdrv_resolved_dma_port_inc_dir}"
                  "${_mdrv_resolved_caps_${_fam_low}}" "${MDRV_PUBLIC_INCLUDE_DIR}" ${ARG_INCLUDES}
         DEFINES "MDRV_FAMILY_${_fam_up}=1" ${ARG_DEFINES}
     )
@@ -478,14 +484,14 @@ function(mdrv_add_fake_uart_test target_name family)
     mdrv_add_host_test(${target_name}
         SOURCES ${ARG_SOURCES}
         LIBS "mdrv_fake_uart_port_${_fam_low}" ${ARG_LIBS}
-        INCLUDES "${MDRV_FAKE_PORT_DIR}" "${MDRV_UART_PORT_INCLUDE_DIR}"
+        INCLUDES "${MDRV_FAKE_PORT_DIR}" "${_mdrv_resolved_uart_port_inc_dir}"
                  "${_mdrv_resolved_caps_${_fam_low}}" "${MDRV_PUBLIC_INCLUDE_DIR}" ${ARG_INCLUDES}
         DEFINES "MDRV_FAMILY_${_fam_up}=1" ${ARG_DEFINES}
     )
 endfunction()
 
-if(MDRV_DMA_PORT_INCLUDE_DIR AND MDRV_PUBLIC_INCLUDE_DIR AND _mdrv_require_all_families)
-    _mdrv_define_fake_port_libs(dma dma_port.h "${MDRV_DMA_PORT_INCLUDE_DIR}")
+if(_mdrv_resolved_dma_port_inc_dir AND MDRV_PUBLIC_INCLUDE_DIR AND _mdrv_require_all_families)
+    _mdrv_define_fake_port_libs(dma dma_port.h "${_mdrv_resolved_dma_port_inc_dir}")
     foreach(_fam IN ITEMS f1 f4 h7)
         string(TOUPPER "${_fam}" _fam_up)
         mdrv_add_fake_dma_test("test_fake_dma_port_${_fam}_c11" "${_fam_up}"
@@ -513,8 +519,8 @@ else()
         "(set MDRV_DMA_PORT_INCLUDE_DIR to test against scratch headers)")
 endif()
 
-if(MDRV_UART_PORT_INCLUDE_DIR AND MDRV_PUBLIC_INCLUDE_DIR AND _mdrv_require_all_families)
-    _mdrv_define_fake_port_libs(uart uart_port.h "${MDRV_UART_PORT_INCLUDE_DIR}")
+if(_mdrv_resolved_uart_port_inc_dir AND MDRV_PUBLIC_INCLUDE_DIR AND _mdrv_require_all_families)
+    _mdrv_define_fake_port_libs(uart uart_port.h "${_mdrv_resolved_uart_port_inc_dir}")
     foreach(_fam IN ITEMS f1 f4 h7)
         string(TOUPPER "${_fam}" _fam_up)
         mdrv_add_fake_uart_test("test_fake_uart_port_${_fam}_c11" "${_fam_up}"
