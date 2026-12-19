@@ -151,11 +151,17 @@ USARTDIV; `D = round(f/baud) = 833` packs to the same 0x0681. `1667 >> 1 = 833`.
   `pass` means `num * 50 <= den`, i.e. error <= 2.000 % exactly (2.0408 % fails;
   1.9608 % passes). `err_permille` / percent are computed only for reporting/display
   (`(num * 1000) / den` floor), never for the threshold decision.
-- **Baud error threshold**: 2 % (proposed; ADR pending, OQ-10). Exceeding it returns
-  `MDRV_ERR_ARG` before touching registers (02 §3.4).
-- `OVER8=1` on F1: not available. The v0.1 `mdrv_uart_config_t` has no OVER8 field, so
-  the driver uses OVER16 on F1/F4/H7 unless A1 adds a field (OQ-11); the math function
-  takes an `over8` flag so both encodings are tested.
+- **Baud error threshold**: 2 % — **accepted in ADR-0013** (closes OQ-10). Exceeding it
+  returns `MDRV_ERR_ARG` before touching registers (02 §3.4). Implemented by
+  `mdrv_uart_baud_calc()` in `src/uart/uart.c` with the exact cross-multiplication
+  above.
+- `OVER8=1` on F1: not available. **ADR-0013** (closes OQ-11): UART v1.0 always uses
+  OVER16 (`OVER8=0`) on F1/F4/H7; the v0.1 `mdrv_uart_config_t` has no OVER8 field.
+  The F4/H7 `OVER8` bit is kept 0 by the backends (RM0383 §19.6.4, RM0433 §48.8.1).
+  The H7 `7E1`/`7O1` formats use M[1:0]=01 + PCE=1 (8-bit word: 7 data + parity, RM0433
+  Table 408) and `7N1` uses M[1:0]=10; F1/F4 support 7E1/7O1 via M=0 + PCE=1 and reject
+  7N1. 9-bit formats (9N1/9E1/9O1) return `MDRV_ERR_UNSUPPORTED` on all families because
+  the byte-oriented `uint8_t` API cannot carry 9 data bits without truncation.
 - On H7 the prescaler is selected before the BRR calculation: try `PRESCALER` = 0..11
   (divider 1, 2, 4, 6, 8, 10, 12, 16, 32, 64, 128, 256) and choose the first for which
   `BRR` is in range (`BRR >= 0x10`, `D <= 0xFFFF` / `0x7FFF`) and the exact error test

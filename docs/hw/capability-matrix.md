@@ -67,10 +67,10 @@ has no such peripheral.
 | IRQ TX/RX + errors | Y | Y | Y | |
 | DMA TX/RX | Y (DMA1) | Y (DMA1/2) | Y (DMAMUX1) for I2C1-3; I2C4 DMA only via BDMA/DMAMUX2 (stretch) → `MDRV_ERR_UNSUPPORTED` in v1.0 | RM0433 Table 124/128 |
 | Full duplex | Y | Y | Y | |
-| Data bits 7/8/9 | Y (via M + PCE) | Y | Y | |
+| Data bits 7/8/9 | 8-bit/7E1/7O1 Y; 7N1 N; 9-bit N (byte API cannot carry 9 bits) | 8-bit/7E1/7O1 Y; 7N1 N; 9-bit N | 8-bit/7N1/7E1/7O1 Y; 9-bit N (byte API cannot carry 9 bits) | `uart_port_format_supported()`; 9N1/9E1/9O1 return `MDRV_ERR_UNSUPPORTED` to avoid silent truncation |
 | Parity none/even/odd | Y | Y | Y | |
 | Stop bits 1/2 | Y | Y | Y | |
-| Oversampling by 16 | Y | Y | Y | |
+| Oversampling by 16 | Y (only mode) | Y (only mode, ADR-0013) | Y (only mode, ADR-0013) | OVER8 never selected in v1.0 |
 | Oversampling by 8 (`OVER8`) | **N** (F103 has no OVER8) | Y | Y | `stm32f103xb.h` has no `USART_CR1_OVER8`; RM0383 §19.6.4 |
 | Hardware prescaler (`PRESC`) | N | N | Y (0000..1011, /1../256) | RM0433 §48.8.14 |
 | TX/RX FIFO | N | N | Y (`FIFOEN`; optional in v1.0) | RM0433 §48.5.4 |

@@ -220,13 +220,16 @@ offsets. No `USART1->CR1`-style dereference is spread across the code; the CMSIS
 | `SxPAR` | +0x08 | peripheral address |
 | `SxM0AR` | +0x0C | memory 0 address |
 | `SxM1AR` | +0x10 | memory 1 address (double-buffer only) |
-| `SxFCR` | +0x14 | `FTH[1:0]` bits 1:0, `DMDIS`(2), `FS[2:0]` bits 5:3, `FEIE`(7) |
+| `SxFCR` | +0x14 | `FTH[1:0]` bits 1:0, `DMDIS`(2), `FS[2:0]` bits 5:3 (read-only FIFO status), `FEIE`(7) |
 
 - `DIR`: 00 peripheral-to-memory, 01 memory-to-peripheral, 10 memory-to-memory
   (RM0383 §9.3.6).
 - `CHSEL[2:0]` selects the request channel per stream (RM0383 Table 27/28).
-- `FCR` FIFO mode: `DMDIS=0` FIFO enabled; `DMDIS=1` direct mode. In direct mode the
-  FIFO threshold must be 1/4 (RM0383 §9.3.12).
+- `FCR`: `DMDIS=0` enables direct mode, `DMDIS=1` disables direct mode (FIFO mode
+  enabled). `FTH=01` selects the half-full FIFO threshold and matches the reset value
+  `0x21` (`FS=100` empty status is read-only, not a written field). Peripheral transfers
+  use direct mode; supported `MEM2MEM` (DMA2 only) uses FIFO mode because direct mode is
+  forbidden in `MEM2MEM` (RM0383 §9.3.6, §9.5.10; FIFO §9.3.12).
 - Disabling a stream: clear `EN`, wait until `EN` reads 0, then clear flags (RM0383
   §9.3.17 / §9.3.13).
 
@@ -308,3 +311,54 @@ offsets. No `USART1->CR1`-style dereference is spread across the code; the CMSIS
   `RCC_APB2RSTR` (RM0383 §6.3.5–§6.3.12).
 - H7: `RCC_AHB1ENR`, `RCC_AHB4ENR`, `RCC_APB1LENR`, `RCC_APB1HENR`, `RCC_APB2ENR`,
   `RCC_APB4ENR` and matching `*RSTR` registers (RM0433 §8.7.28–§8.7.48).
+
+## 8. P1 implementation notes (DMA core + UART)
+
+### 8.1 DMA backends (`src/port/<fam>/dma_<fam>.c`, `dma_map_<fam>.c`)
+
+- **F1 (`dma_f1.c`)**: channel block base `DMA1_BASE + 0x08 + 0x14*(ch-1)` from the
+  CMSIS `DMA1_ChannelN_BASE` layout; flags at `4*(ch-1)` in `DMA_ISR`/`DMA_IFCR`.
+  Channel disable: clear `CCR.EN`, clear `CTCIF/CHTIF/CTEIF` only (never `CGIF` while
+  active, ES096 §2.4.1). `MEM2MEM | CIRC` rejected (`MDRV_ERR_UNSUPPORTED`, RM0008
+  §13.3.3). TC leaves `EN=1` (RM0008 §13.4.3) so `irq_ack` clears `EN` and masks IRQ.
+- **F4 (`dma_f4.c`)**: stream base `DMAx_BASE + 0x10 + 0x18*s`; status/clear registers
+  `LISR/HISR` and `LIFCR/HIFCR` with per-stream shifts `0, 6, 16, 22`. `FCR` keeps
+  `FTH=01` (half-full FIFO threshold; the reset value `0x21` combines read-only `FS=100`
+  status with `FTH=01`) and selects `DMDIS=0` direct mode for peripheral transfers
+  (`0x01`) or `DMDIS=1` FIFO mode for supported `MEM2MEM` (`0x05`) (RM0383
+  §9.3.12/§9.5.10; direct mode is forbidden in MEM2MEM, §9.3.6). `MEM2MEM` on DMA1 (or
+  with circular) returns `MDRV_ERR_UNSUPPORTED` (RM0383 §9.3.6). Hardware clears `EN` at
+  TC (RM0383 §9.3.14); circular wrap reloads `NDTR` and keeps `EN=1` (clear TC/HT,
+  non-terminal).
+- **H7 (`dma_h7.c`)**: stream layout as F4; request line written to
+  `DMAMUX1_CxCR.DMAREQ_ID` (x = 8*ctrl + stream, DMAMUX1 clocked by `DMA1EN/DMA2EN`,
+  RM0433 §8.7.41/§17.6.1; line 0 = no request for MEM2MEM, valid lines 1..115 per
+  Table 124). `DMA_SxCR` bit 20 (`TRBUFF`) is set when the request line is a USART/UART
+  line (41-46, 63-66, 71-72, 79-82; ES0392 §2.20.4). Cache maintenance goes through
+  `src/port/common/cache.h` (`SCB_CleanDCache_by_Addr` on TX start,
+  `SCB_InvalidateDCache_by_Addr` on RX completion).
+- **Buffer check**: `mdrv_dma_buf_check()` delegates to `board_dma_addr_ok()` (ADR-0004):
+  F1/F4 any SRAM; H7 32-byte aligned AXI SRAM or D2 SRAM1/2/3 only.
+- **Channel claim**: `mdrv_dma_owners[2][8]` (BSP storage, ADR-0015) keyed by
+  (ctrl, F1 raw channel 1..7 / F4-H7 stream 0..7); second init on an owned slot returns
+  `MDRV_ERR_BUSY`.
+
+### 8.2 USART backends (`src/port/<fam>/uart_v1.c` | `uart_v2.c`)
+
+- **F1/F4 v1**: `SR` flags mapped to `MDRV_UART_PSTAT_*`; error/idle clear by SR read
+  then DR read (RM0008 §27.6.1 / RM0383 §19.6.1); TC clear by writing SR with TC=0
+  (rc_w0). `M=0` for 8N1/8E1/8O1/8N2/7E1/7O1 (7E1/7O1 add PCE=1 in the 8-bit word);
+  7N1 and 9-bit formats are `MDRV_ERR_UNSUPPORTED`. F4 `OVER8` exists in CR1 but stays
+  0 (OVER16 only, ADR-0013). Init writes CR1=0, CR2 (STOP=10 for 2 stop bits), CR3=0,
+  BRR, then `PCE/PS | UE|TE|RE`.
+- **H7 v2**: `PRESC` written while UE=0 (RM0433 §48.8.14), then `BRR`, `ICR` clears
+  stale flags, then `CR1` with `M0/M1/PCE/PS` (Table 408), `UE|TE|RE`; FIFOEN stays 0
+  (reset default: RXNE/TXE, errors on `ISR`, cleared via `ICR` W1C). `RDR`/`TDR` are
+  distinct registers; `mdrv_uart_port_dma_addr()` returns the direction-specific
+  address. Overrun detection is enabled (`OVRDIS=0`).
+- **Timing math**: `mdrv_uart_baud_calc()` is pure integer (`uint64_t`), OVER16 only,
+  exact error check `|f_CK - baud*presc*D|*50 <= baud*presc*D` (ADR-0013), H7 tries
+  `PRESC` codes 0..11 in order (`/1,/2,/4,/6,/8,/10,/12,/16,/32,/64,/128,/256`).
+- **IRQ**: one vector per instance (`irq_uart.c`), forwarding to
+  `mdrv_uart_irq_handler(id)`; the portable ISR handles RX (RXNE + errors, ring push,
+  active read) and TX (TXE fill, TC completion).
