@@ -8,8 +8,9 @@
  *   PWR_CR.VOS = Scale 1 (0b11) for fHCLK <= 100 MHz
  *   Flash latency 3 WS (90 MHz < HCLK <= 100 MHz at 2.7-3.6 V)
  *   SysTick: HCLK 100 MHz / 1000 = 100000 cycles per 1 ms tick.
- * If the HSE or PLL does not start within the bounded wait, the board stays on
- * HSI 16 MHz (all buses 16 MHz) and still brings up SysTick.
+ * If HSE, PLL, VOSRDY, or clock-switch confirmation fails within the bounded wait,
+ * the BSP falls back to HSI 16 MHz (all buses 16 MHz) once HSIRDY and SWS == HSI
+ * confirm, or leaves clocks at 0 Hz with SysTick disabled on unconfirmed fallback.
  *
  * Pin/AF choices: see board_config.h and docs/design/clock-tree-blackpill.md.
  * Hardware status: UNTESTED-HW (no board was run in P0).
@@ -49,6 +50,8 @@ _Static_assert(BOARD_PCLK2_HZ <= 100000000UL, "F411 APB2 max 100 MHz (RM0383 §6
 _Static_assert(BOARD_FLASH_LATENCY == 3U && BOARD_SYSCLK_HZ > 90000000UL &&
                    BOARD_SYSCLK_HZ <= 100000000UL,
                "F411 flash latency 3 WS for 90 < HCLK <= 100 MHz (RM0383 §3.4.1 Table 5)");
+_Static_assert((BOARD_VOS_SCALE1 == 1U) && ((PWR_CR_VOS_0 | PWR_CR_VOS_1) == PWR_CR_VOS_Msk),
+               "PWR_CR.VOS Scale 1 must be 0b11 (RM0383 §5.4.1)");
 
 #define BOARD_HSE_SPIN_LIMIT 400000UL
 #define BOARD_PLL_SPIN_LIMIT 40000UL
@@ -207,18 +210,29 @@ static bool blackpill_clock_fallback(void) {
     reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk, 0U);
     (void)reg_read32(&FLASH->ACR);
     reg_clear_bits32(&RCC->CR, RCC_CR_PLLON | RCC_CR_HSEON);
+    if (!spin_until_masked_eq(&RCC->CR, RCC_CR_PLLRDY, 0U, BOARD_PLL_SPIN_LIMIT)) {
+        blackpill_clock_set(0UL);
+        return false;
+    }
     blackpill_clock_set(16000000UL);
     return true;
 }
 
 static bool blackpill_vos_hse_start(void) {
-    /* Voltage scaling: enable PWR clock, select Scale 1, wait VOSRDY (RM0383 §5.4.1). */
-    (void)rcc_periph_enable(RCC_PERIPH_SYSCFG);
-    reg_set_bits32(&RCC->APB1ENR, RCC_APB1ENR_PWREN);
-    reg_rmw32(&PWR->CR, PWR_CR_VOS_Msk, PWR_CR_VOS_0 | PWR_CR_VOS_1);
-    if (!spin_until_masked_eq(&PWR->CSR, PWR_CSR_VOSRDY, PWR_CSR_VOSRDY, BOARD_HSE_SPIN_LIMIT)) {
+    /* PLL must be disabled before changing PWR_CR.VOS (RM0383 §5.4.1). */
+    if ((reg_read32(&RCC->CR) & (RCC_CR_PLLON | RCC_CR_PLLRDY)) != 0U) {
         return false;
     }
+    /* Enable SYSCFG and PWR clocks; read back APB1ENR so PWR writes take effect (RM0383 §6.3.11). */
+    (void)rcc_periph_enable(RCC_PERIPH_SYSCFG);
+    reg_set_bits32(&RCC->APB1ENR, RCC_APB1ENR_PWREN);
+    if ((reg_read32(&RCC->APB1ENR) & RCC_APB1ENR_PWREN) == 0U) {
+        return false;
+    }
+    /* Write Scale 1 (0b11) while PLL is off; PWR_CSR.VOSRDY asserts only once PLLON is set (RM0383 §5.4.1-§5.4.2). */
+    reg_rmw32(&PWR->CR, PWR_CR_VOS_Msk, PWR_CR_VOS_0 | PWR_CR_VOS_1);
+    (void)reg_read32(&PWR->CR);
+
     /* Start HSE and wait HSERDY (RM0383 §6.3.1 RCC_CR). */
     reg_set_bits32(&RCC->CR, RCC_CR_HSEON);
     if (spin_until_masked_eq(&RCC->CR, RCC_CR_HSERDY, RCC_CR_HSERDY, BOARD_HSE_SPIN_LIMIT)) {
@@ -229,6 +243,10 @@ static bool blackpill_vos_hse_start(void) {
 }
 
 static bool blackpill_pll_start(void) {
+    /* PLL must remain disabled while programming PLLCFGR (RM0383 §6.3.2). */
+    if ((reg_read32(&RCC->CR) & (RCC_CR_PLLON | RCC_CR_PLLRDY)) != 0U) {
+        return false;
+    }
     /* PLL: PLLM, PLLN, PLLP=2 (00), PLLSRC=HSE, PLLQ (RM0383 §6.3.2 PLLCFGR). */
     uint32_t pllcfgr = ((uint32_t)BOARD_PLL_M << RCC_PLLCFGR_PLLM_Pos) |
                        ((uint32_t)BOARD_PLL_N << RCC_PLLCFGR_PLLN_Pos) |
@@ -243,7 +261,12 @@ static bool blackpill_pll_start(void) {
         reg_clear_bits32(&RCC->CR, RCC_CR_PLLON);
         return false;
     }
-    /* Prescalers after PLLRDY and before SW=PLL: HPRE=/1, PPRE1=/2, PPRE2=/1 (RM0383 §6.3.3). */
+    /* Confirm VOSRDY after PLLON before switching SYSCLK to 100 MHz (RM0383 §5.4.1-§5.4.2). */
+    if (!spin_until_masked_eq(&PWR->CSR, PWR_CSR_VOSRDY, PWR_CSR_VOSRDY, BOARD_PLL_SPIN_LIMIT)) {
+        reg_clear_bits32(&RCC->CR, RCC_CR_PLLON);
+        return false;
+    }
+    /* Prescalers after PLLRDY/VOSRDY and before SW=PLL: HPRE=/1, PPRE1=/2, PPRE2=/1 (RM0383 §6.3.3). */
     reg_rmw32(&RCC->CFGR, RCC_CFGR_HPRE_Msk | RCC_CFGR_PPRE1_Msk | RCC_CFGR_PPRE2_Msk,
               RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE1_DIV2 | RCC_CFGR_PPRE2_DIV1);
     return true;
@@ -251,8 +274,12 @@ static bool blackpill_pll_start(void) {
 
 static bool blackpill_clock_init(void) {
     bool on_hsi = (reg_read32(&RCC->CFGR) & RCC_CFGR_SWS_Msk) == RCC_CFGR_SWS_HSI;
-    bool pll_on = (reg_read32(&RCC->CR) & RCC_CR_PLLON) != 0U;
-    if ((!on_hsi || pll_on) && !blackpill_clock_fallback()) {
+    bool pll_active = (reg_read32(&RCC->CR) & (RCC_CR_PLLON | RCC_CR_PLLRDY)) != 0U;
+    if ((!on_hsi || pll_active) && !blackpill_clock_fallback()) {
+        return false;
+    }
+    if ((reg_read32(&RCC->CR) & (RCC_CR_PLLON | RCC_CR_PLLRDY)) != 0U) {
+        (void)blackpill_clock_fallback();
         return false;
     }
     if (!blackpill_vos_hse_start()) {
