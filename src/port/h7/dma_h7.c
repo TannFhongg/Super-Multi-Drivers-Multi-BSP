@@ -54,9 +54,11 @@ enum { PS_MAGIC = 0, PS_CTRL, PS_STREAM, PS_CFG, PS_FLAGS, PS_WORDS_USED };
 #define CFG_REQ_MASK 0x7FUL
 #define FLAG_STARTED (1UL << 0U)
 /* A terminal event was detected in ISR context but EN had not yet cleared.
- * The stream is masked and contained; the terminal status is delivered on a
- * later irq_ack() call once EN is observed 0 (never before: the buffer may
- * still be accessed by hardware). */
+ * The stream is contained: the NVIC line is masked and the hardware terminal
+ * flag is left set so the level line stays asserted without storming the CPU.
+ * The terminal status is remembered in *ps; once EN is observed 0 the line is
+ * re-armed so the real vector delivers the terminal event exactly once, or a
+ * bounded task stop/abort supersedes it. */
 #define FLAG_PENDING_TC (1UL << 1U)
 #define FLAG_PENDING_ERR (1UL << 2U)
 #define FLAG_PENDING_MASK (FLAG_PENDING_TC | FLAG_PENDING_ERR)
@@ -374,22 +376,26 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
      * cleared best effort, and the caller must not reuse the channel. */
     uint8_t cleared = disable_stream_bounded(ci, s, timeout_ms);
     clear_stream_flags(ci, s);
+    /* An explicit stop/abort supersedes any contained terminal event; the
+     * portable core reports ABORTED once when EN=0 is observed. */
+    ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
     return (cleared != 0U) ? MDRV_OK : MDRV_ERR_TIMEOUT;
 }
 
-/* ISR-safe terminal commit: mask the NVIC line, clear EN and flags, and only
- * report a terminal event when EN is observed 0 (RM0433 §15.3.17: the stream
- * must be disabled before the buffer can be reused). If EN is still 1 the
- * stream is contained (masked, flags cleared) and the terminal status is
- * remembered in *ps; a later irq_ack() delivers it once EN reads 0. Never
+/* ISR-safe terminal commit: mask the NVIC line, clear EN and report the
+ * terminal event only when EN is observed 0 (RM0433 §15.3.17: the stream must
+ * be disabled before the buffer can be reused). If EN is still 1 the stream is
+ * contained: the NVIC line stays masked and the hardware terminal flag is
+ * left asserted (so the level-sensitive DMA interrupt line stays asserted for
+ * a later NVIC re-arm), and the terminal status is remembered in *ps. Never
  * waits or retries in a loop here. */
 static bool terminal_if_disabled(mdrv_dma_port_state_t *ps, uint32_t ci, uint32_t s,
                                  mdrv_status_t status, mdrv_status_t *out_status) {
     volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
     mask_irq(ci, s);
     reg_clear_bits32(cr, DMA_SxCR_EN);
-    clear_stream_flags(ci, s);
     if ((reg_read32(cr) & DMA_SxCR_EN) == 0U) {
+        clear_stream_flags(ci, s);
         ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
         *out_status = status;
         return true;
@@ -399,19 +405,26 @@ static bool terminal_if_disabled(mdrv_dma_port_state_t *ps, uint32_t ci, uint32_
     return false;
 }
 
+static mdrv_status_t pending_status(uint32_t pending, uint32_t flags) {
+    if (((pending & FLAG_PENDING_ERR) != 0U) ||
+        ((flags & (FLAG_TEIF | FLAG_DMEIF | FLAG_FEIF)) != 0U)) {
+        return MDRV_ERR_DMA;
+    }
+    return MDRV_OK;
+}
+
 bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status) {
     uint32_t ci = 0U;
     uint32_t s = 0U;
     if ((out_status == NULL) || !ps_decode(ps, &ci, &s)) {
         return false;
     }
-    uint32_t pending = ps->words[PS_FLAGS] & FLAG_PENDING_MASK;
-    if (pending != 0U) {
-        mdrv_status_t st = ((pending & FLAG_PENDING_ERR) != 0U) ? MDRV_ERR_DMA : MDRV_OK;
-        return terminal_if_disabled(ps, ci, s, st, out_status);
-    }
     uint32_t shift = stream_shift(s);
     uint32_t flags = (reg_read32(status_reg(ci, s)) >> shift) & 0x3FU;
+    uint32_t pending = ps->words[PS_FLAGS] & FLAG_PENDING_MASK;
+    if (pending != 0U) {
+        return terminal_if_disabled(ps, ci, s, pending_status(pending, flags), out_status);
+    }
     if ((flags & (FLAG_TEIF | FLAG_DMEIF | FLAG_FEIF)) != 0U) {
         return terminal_if_disabled(ps, ci, s, MDRV_ERR_DMA, out_status);
     }
@@ -432,7 +445,30 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
 }
 
 void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps) {
-    (void)ps;
+    uint32_t ci = 0U;
+    uint32_t s = 0U;
+    if (!ps_decode(ps, &ci, &s)) {
+        return;
+    }
+    if ((ps->words[PS_FLAGS] & FLAG_PENDING_MASK) == 0U) {
+        return;
+    }
+    /* A contained terminal event waits for EN=0. Once the stream is observed
+     * disabled, re-arm the NVIC line: the retained hardware terminal flag
+     * keeps the level-sensitive DMA interrupt line asserted, so the real
+     * vector fires in ISR context and delivers the terminal event exactly
+     * once. Called from the portable wait loop (task context, interrupts
+     * enabled); never from the ISR. */
+    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
+    if ((reg_read32(cr) & DMA_SxCR_EN) == 0U) {
+        nvic_enable_irq(stream_irqn(ci, s));
+#if defined(MDRV_HOST_TEST) && MDRV_HOST_TEST
+        /* The host NVIC hook only records the enable; simulate the vector
+         * entry so shadow tests observe the same deferred delivery as the
+         * target (mirrors the host fake port's wait_poll). */
+        mdrv_dma_irq_handler((mdrv_dma_ctrl_t)ci, (uint8_t)s);
+#endif
+    }
 }
 
 void mdrv_dma_port_cache_clean(const void *addr, size_t len) {
