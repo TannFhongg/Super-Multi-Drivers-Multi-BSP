@@ -247,8 +247,29 @@ static void test_fake_dma_clock_release_accounting(void) {
     MDRV_TEST_ASSERT_EQ_U32(0U, idx);
     MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_fake_dma_get_clock_release_count(0U));
 #if defined(MDRV_FAMILY_F1)
-    /* F1 has a single controller; index 1 is not a valid controller index. */
+    /* F1 has a single controller (DMA1 = 0); controller index 1 does not exist
+     * on the family even though fake storage reserves two controller slots. */
+    MDRV_TEST_ASSERT_EQ_U32(1U, MDRV_DMA_MAX_CONTROLLERS);
     MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(1U));
+    mdrv_dma_port_clock_release(1U);
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(2U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_EQ_U32(1U, st.clock_release_invalid_index_calls);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_last_clock_release(&idx));
+    MDRV_TEST_ASSERT_EQ_U32(1U, idx);
+    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_fake_dma_get_clock_release_count(0U));
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(1U));
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_while_owned_calls);
+    mdrv_fake_dma_clear_clock_release_log();
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_invalid_index_calls);
+    MDRV_TEST_ASSERT_FALSE(mdrv_fake_dma_get_last_clock_release(&idx));
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(0U));
+    mdrv_dma_port_clock_release((uint32_t)MDRV_DMA1);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_last_clock_release(&idx));
+    MDRV_TEST_ASSERT_EQ_U32(0U, idx);
+    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_fake_dma_get_clock_release_count(0U));
 #else
     mdrv_dma_port_clock_release((uint32_t)MDRV_DMA2);
     MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_last_clock_release(&idx));

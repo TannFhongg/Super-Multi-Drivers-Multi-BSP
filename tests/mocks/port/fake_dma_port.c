@@ -166,8 +166,15 @@ void mdrv_fake_dma_clear_clock_release_log(void) {
     }
 }
 
+/* A controller index is valid only when the compiled family actually has that
+ * controller (F1: only DMA1 index 0; F4/H7: DMA1 index 0 and DMA2 index 1).
+ * The storage array keeps MDRV_FAKE_DMA_CTRL_MAX entries for host layout. */
+static bool fake_dma_ctrl_index_valid(uint32_t ctrl_index) {
+    return ctrl_index < (uint32_t)MDRV_DMA_MAX_CONTROLLERS;
+}
+
 uint32_t mdrv_fake_dma_get_clock_release_count(uint32_t ctrl_index) {
-    if (ctrl_index >= MDRV_FAKE_DMA_CTRL_MAX) {
+    if (!fake_dma_ctrl_index_valid(ctrl_index) || (ctrl_index >= MDRV_FAKE_DMA_CTRL_MAX)) {
         return 0U;
     }
     return g_fake_dma.clock_release_by_ctrl[ctrl_index];
@@ -580,7 +587,7 @@ void mdrv_dma_port_clock_release(uint32_t ctrl_index) {
     g_fake_dma.global.clock_release_calls++;
     g_fake_dma.global.has_clock_release = true;
     g_fake_dma.global.last_clock_release_index = ctrl_index;
-    if (ctrl_index >= MDRV_FAKE_DMA_CTRL_MAX) {
+    if (!fake_dma_ctrl_index_valid(ctrl_index) || (ctrl_index >= MDRV_FAKE_DMA_CTRL_MAX)) {
         g_fake_dma.global.clock_release_invalid_index_calls++;
         return;
     }

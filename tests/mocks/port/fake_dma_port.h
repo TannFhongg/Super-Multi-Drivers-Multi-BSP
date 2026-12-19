@@ -63,8 +63,9 @@ typedef struct {
 
     /* Last-owner controller clock release accounting (mdrv_dma_port_clock_release).
      * Indexes are the raw ctrl_index passed by the portable core, i.e. the
-     * mdrv_dma_ctrl_t value (DMA1 = 0, DMA2 = 1 on F4/H7) or the F1 owner-table
-     * controller index (only 0 exists on F1; index 1 is rejected). */
+     * mdrv_dma_ctrl_t value: valid indexes are 0 .. MDRV_DMA_MAX_CONTROLLERS-1
+     * (F1: only 0; F4/H7: 0 = DMA1 and 1 = DMA2). Indexes for controllers
+     * absent on the compiled family are counted as invalid and never indexed. */
     uint32_t clock_release_calls;
     uint32_t clock_release_invalid_index_calls;
     uint32_t clock_release_while_owned_calls;
@@ -92,7 +93,8 @@ bool mdrv_fake_dma_trigger_irq(uint32_t ctrl, uint8_t raw_ch, mdrv_fake_dma_even
 /* Observation of the last-owner controller clock release hook
  * mdrv_dma_port_clock_release(ctrl_index). `ctrl_index` is the mdrv_dma_ctrl_t
  * value passed by the portable core (owner-table controller index), not a
- * stream/channel number. */
+ * stream/channel number. Valid indexes are < MDRV_DMA_MAX_CONTROLLERS (F1: 0
+ * only; F4/H7: 0 and 1); get_clock_release_count() returns 0 for absent ones. */
 void mdrv_fake_dma_clear_clock_release_log(void);
 uint32_t mdrv_fake_dma_get_clock_release_count(uint32_t ctrl_index);
 bool mdrv_fake_dma_get_last_clock_release(uint32_t *out_ctrl_index);
