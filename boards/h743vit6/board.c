@@ -125,13 +125,22 @@ static const board_pin_entry_t k_pin_table[] = {
     {MDRV_PERIPH_UART, 1U, 0U, 10U, 7U, 0U, 1U},
     {MDRV_PERIPH_UART, 2U, 0U, 2U, 7U, 0U, 0U},
     {MDRV_PERIPH_UART, 2U, 0U, 3U, 7U, 0U, 1U},
-    /* USART3 PB10/PB11 (AF7); USART6 PC6/PC7 (AF7); UART7 PE8 TX / PE7 RX (AF7) */
+    /* USART3 PB10/PB11 (AF7); USART6 PC6/PC7 (AF7); UART7 PE8/PE7 (AF7).
+     * UART4 PA0/PA1 (AF8); UART5 PB13/PB5 (AF14, PB13 conflicts SPI2_SCK);
+     * UART8 PE1/PE0 (AF8). All pins are LQFP100-bonded (DS12110 Table 10);
+     * DevEBox header routing is a board-level verification item (ADR-0010). */
     {MDRV_PERIPH_UART, 3U, 1U, 10U, 7U, 0U, 0U},
     {MDRV_PERIPH_UART, 3U, 1U, 11U, 7U, 0U, 1U},
+    {MDRV_PERIPH_UART, 4U, 0U, 0U, 8U, 0U, 0U},
+    {MDRV_PERIPH_UART, 4U, 0U, 1U, 8U, 0U, 1U},
+    {MDRV_PERIPH_UART, 5U, 1U, 13U, 14U, 0U, 0U},
+    {MDRV_PERIPH_UART, 5U, 1U, 5U, 14U, 0U, 1U},
     {MDRV_PERIPH_UART, 6U, 2U, 6U, 7U, 0U, 0U},
     {MDRV_PERIPH_UART, 6U, 2U, 7U, 7U, 0U, 1U},
     {MDRV_PERIPH_UART, 7U, 4U, 8U, 7U, 0U, 0U},
     {MDRV_PERIPH_UART, 7U, 4U, 7U, 7U, 0U, 1U},
+    {MDRV_PERIPH_UART, 8U, 4U, 1U, 8U, 0U, 0U},
+    {MDRV_PERIPH_UART, 8U, 4U, 0U, 8U, 0U, 1U},
     /* SPI1 PA5/PA6/PA7 (AF5); SPI2 PB13/PB14/PB15 (AF5) */
     {MDRV_PERIPH_SPI, 1U, 0U, 5U, 5U, 0U, 0U},
     {MDRV_PERIPH_SPI, 1U, 0U, 6U, 5U, 0U, 0U},

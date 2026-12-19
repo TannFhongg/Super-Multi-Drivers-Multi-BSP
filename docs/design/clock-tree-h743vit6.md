@@ -103,8 +103,11 @@ unchanged, all reported clocks drop to 0 Hz, and SysTick stays off. `UNTESTED-HW
 | USART1 TX / RX | PA9 / PA10 | AF7 | default LQFP100 pins; UART review keeps same pins as P0 (DevEBox routing to confirm) |
 | USART2 TX / RX | PA2 / PA3 | AF7 | default |
 | USART3 TX / RX | PB10 / PB11 | AF7 | default |
+| UART4 TX / RX | PA0 / PA1 | AF8 | LQFP100 default |
+| UART5 TX / RX | PB13 / PB5 | AF14 | LQFP100 default; PB13 conflicts SPI2_SCK |
 | USART6 TX / RX | PC6 / PC7 | AF7 | default |
 | UART7 TX / RX | PE8 / PE7 | AF7 | |
+| UART8 TX / RX | PE1 / PE0 | AF8 | LQFP100 default |
 | SPI1 SCK/MISO/MOSI | PA5 / PA6 / PA7 | AF5 | |
 | SPI2 SCK/MISO/MOSI | PB13 / PB14 / PB15 | AF5 | |
 | I2C1 SCL / SDA | PB6 / PB7 | AF4 | open-drain + external pull-ups |
@@ -112,9 +115,11 @@ unchanged, all reported clocks drop to 0 Hz, and SysTick stays off. `UNTESTED-HW
 | FDCAN1 RX / TX | PA11 / PA12 | AF9 | shares pins with USB-C |
 | LED | PE3 | GPIO out | active high (ADR-0010, P0 blink user-confirmed) |
 
-SPI5 is not bonded on LQFP100 (only PF/PH/PJ/PK) → not configured. UART4/5/8,
-I2C3/4, SPI3/4/6 have no default pin table entry in `board_pinmux` in P0
-(A2 pinmap request; add on demand in P1/P2).
+SPI5 is not bonded on LQFP100 (only PF/PH/PJ/PK) → not configured. I2C3/4,
+SPI3/4/6 have no default pin table entry in `board_pinmux` in P0
+(A2 pinmap request; add on demand in P2). P1 added UART4/5/8 so all H743
+UART instances in `caps.h` have LQFP100-bonded pins; DevEBox header routing
+of these pins remains an open verification item (ADR-0010, A2 OQ-21).
 
 ## 5. Memory, MPU and DMA
 
