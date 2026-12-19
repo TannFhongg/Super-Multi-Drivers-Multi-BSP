@@ -17,11 +17,19 @@
  *   CMake target.
  * - All transfer state stays in the caller-owned mdrv_dma_t / mdrv_uart_t
  *   handle. These arrays hold only owner pointers.
- * - Drivers must validate the family, controller and slot before indexing.
- *   Updates and lookups use a short mdrv_crit_lock() critical section; the
- *   lock is never held across hardware waits or callbacks. Failed init must
- *   roll back and clear the slot; deinit masks/clears stale IRQ state before
- *   releasing the slot.
+ * - Drivers must validate the family, controller and slot before indexing
+ *   (controller 0/1; F1 raw channel 1..7 or F4/H7 stream 0..7; UART slot id-1
+ *   after family validation, F4 ids 1, 2 and 6). Updates and lookups use a
+ *   short mdrv_crit_lock() critical section; the lock is never held across
+ *   hardware waits or callbacks.
+ * - Init ordering: publish the owner only for a handle that has passed ARG/
+ *   STATE/BUSY validation; a failed port init must clear the slot again.
+ * - Release ordering (deinit/abort): mask and clear stale IRQ state (NVIC +
+ *   peripheral sources/flags) before clearing the owner slot, so an IRQ
+ *   handler entered during teardown cannot observe a released or half-cleared
+ *   handle. Never clear the slot while an IRQ for that resource can still
+ *   fire; roll back failed init the same way.
+ * - A stale IRQ that still finds an empty slot is a no-op.
  *
  * This is an internal header under src/core/, not part of the public API.
  */

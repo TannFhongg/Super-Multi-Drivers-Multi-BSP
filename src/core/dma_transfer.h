@@ -35,8 +35,16 @@ typedef struct {
  * same handle validation/state rules as the public mdrv_dma_start(), but the
  * transfer uses @p transfer->cb / @p transfer->ctx instead of the callback
  * configured in the handle's mdrv_dma_config_t. The caller's configuration
- * callback is not overwritten. The transfer descriptor and buffer must stay
- * valid until the terminal callback fires (or the transfer is aborted).
+ * callback is not overwritten.
+ *
+ * Descriptor lifetime: the implementation copies the fields of @p transfer
+ * into the handle before returning, so the descriptor itself (for example a
+ * stack temporary in the caller) need not outlive this call. Only the memory
+ * buffer @p transfer->mem (borrowed data) and the @p transfer->ctx pointer
+ * passed to the terminal callback must remain valid until the terminal
+ * callback fires or the transfer is aborted. The buffer must satisfy the
+ * public DMA buffer rules (mdrv_dma_buf_check): the implementation applies
+ * the same buffer/cache validation as mdrv_dma_start().
  *
  * @param d        Initialised DMA handle.
  * @param transfer Transfer descriptor; must be non-NULL with count > 0.
