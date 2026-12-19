@@ -87,7 +87,7 @@ header instead of duplicated `*_port.h` prototypes.
    signal safe buffer reuse before EN=0 is actually observed. The buffer still
    follows the public DMA buffer rule (`mdrv_dma_buf_check`, cache clean before
    TX / invalidate after RX or MEM2MEM).
-8. **Init/release ordering (P1 cross-review, `64c7d32`, clarified `70eb8e7`)**:
+8. **Init/release ordering (P1 cross-review, `64c7d32`, clarified `5bc884d`)**:
    - Init: publish an owner only for a handle that passed ARG/STATE/BUSY
      validation (and family/instance validation). A failed port init or a
      stuck-EN timeout during init rolls back **only the new slot set by this
@@ -113,7 +113,7 @@ header instead of duplicated `*_port.h` prototypes.
    shared and gated only when the last channel/stream on that controller is
    released by a successful deinit (or failed-init rollback of its own claim).
 10. **Abort / deinit / stop-timeout semantics (coordinator correction,
-    `1e13b5a`)**: no public signature/ABI change.
+    `1e13b5a`, clarified `5bc884d`)**: no public signature/ABI change.
     - A successful `abort` stops the active async transfer, delivers ABORTED
       once, returns `MDRV_OK`, and keeps the handle initialised with its
       owner slot and shared controller clock held for reuse. Only a
