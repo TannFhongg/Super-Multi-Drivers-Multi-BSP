@@ -158,6 +158,71 @@ message(STATUS "mdrv: board=${_mdrv_board_label} family=${MDRV_FAMILY} cross=${M
 message(STATUS "mdrv: features I2C=${MDRV_ENABLE_I2C} SPI=${MDRV_ENABLE_SPI} UART=${MDRV_ENABLE_UART} DMA=${MDRV_ENABLE_DMA} CAN=${MDRV_ENABLE_CAN}")
 
 # ---------------------------------------------------------------------------
+# P1 driver sources: portable logic + family backend + request map + IRQ glue
+# (REQ-DRV-ARCH-002). A source group is added only when its portable driver
+# exists so a pre-merge tree still builds the P0 skeleton. Once the portable
+# driver is present, every required family file must exist: a missing IRQ item
+# would silently leave vectors pointing at Default_Handler.
+# ---------------------------------------------------------------------------
+function(mdrv_add_p1_driver out_var periph)
+  set(_repo "${CMAKE_CURRENT_SOURCE_DIR}")
+  set(_portable "${_repo}/src/${periph}/${periph}.c")
+  if(NOT EXISTS "${_portable}")
+    message(STATUS "mdrv: ${periph} driver sources not present; skipped")
+    return()
+  endif()
+
+  set(_family_sources "")
+  if(periph STREQUAL "dma")
+    list(APPEND _family_sources
+      "src/port/${MDRV_FAMILY}/dma_${MDRV_FAMILY}.c"
+      "src/port/${MDRV_FAMILY}/dma_map_${MDRV_FAMILY}.c"
+      "src/port/${MDRV_FAMILY}/irq_dma.c"
+    )
+  elseif(periph STREQUAL "uart")
+    if(MDRV_FAMILY STREQUAL "h7")
+      set(_uart_backend "uart_v2.c")
+    else()
+      set(_uart_backend "uart_v1.c")
+    endif()
+    list(APPEND _family_sources
+      "src/port/${MDRV_FAMILY}/${_uart_backend}"
+      "src/port/${MDRV_FAMILY}/irq_uart.c"
+    )
+  else()
+    message(FATAL_ERROR "mdrv_add_p1_driver: unsupported peripheral '${periph}'")
+  endif()
+
+  foreach(_rel IN LISTS _family_sources)
+    if(NOT EXISTS "${_repo}/${_rel}")
+      message(FATAL_ERROR
+        "mdrv: ${periph} portable source exists but required source is missing: ${_rel} "
+        "(see REQ-DRV-ARCH-002)")
+    endif()
+  endforeach()
+
+  set(_collected ${${out_var}} "${_portable}")
+  foreach(_rel IN LISTS _family_sources)
+    list(APPEND _collected "${_repo}/${_rel}")
+  endforeach()
+  set(${out_var} ${_collected} PARENT_SCOPE)
+endfunction()
+
+set(MDRV_DRIVER_SOURCES "")
+if(MDRV_CROSS_BUILD)
+  if(MDRV_ENABLE_DMA)
+    mdrv_add_p1_driver(MDRV_DRIVER_SOURCES dma)
+  endif()
+  if(MDRV_ENABLE_UART)
+    mdrv_add_p1_driver(MDRV_DRIVER_SOURCES uart)
+  endif()
+endif()
+if(MDRV_DRIVER_SOURCES)
+  list(LENGTH MDRV_DRIVER_SOURCES _mdrv_driver_source_count)
+  message(STATUS "mdrv: ${_mdrv_driver_source_count} P1 driver source file(s) selected")
+endif()
+
+# ---------------------------------------------------------------------------
 # Portable core: mdrv::core (host + firmware)
 # ---------------------------------------------------------------------------
 add_library(mdrv_core STATIC
@@ -198,6 +263,7 @@ target_link_libraries(mdrv_core PUBLIC mdrv_warnings)
 # ---------------------------------------------------------------------------
 add_library(mdrv STATIC
   src/core/lib_anchor.c
+  ${MDRV_DRIVER_SOURCES}
 )
 add_library(mdrv::mdrv ALIAS mdrv)
 target_include_directories(mdrv PUBLIC
@@ -207,6 +273,9 @@ if(MDRV_GENERATED_INCLUDE_DIR)
   target_include_directories(mdrv PUBLIC "${MDRV_GENERATED_INCLUDE_DIR}")
 endif()
 if(MDRV_CROSS_BUILD)
+  # Whole-archive linking of mdrv (ADR-0012) pulls every driver object; give
+  # each function/data item its own section so --gc-sections drops unused code.
+  target_compile_options(mdrv PRIVATE -ffunction-sections -fdata-sections)
   target_compile_definitions(mdrv PUBLIC
     MDRV_FAMILY_${MDRV_FAMILY_UP}=1
     ${MDRV_BOARD_MCU}=1
@@ -262,20 +331,35 @@ if(MDRV_CROSS_BUILD)
     ${MDRV_BOARD_MCU}=1
   )
   target_compile_options(mdrv_board PUBLIC ${MDRV_BOARD_CPU_FLAGS})
-  target_link_libraries(mdrv_board PUBLIC mdrv_warnings mdrv::mdrv)
+  # The board archive contains only startup/board code; firmware executables
+  # link mdrv::mdrv themselves (as a whole archive, see mdrv_add_board).
+  target_link_libraries(mdrv_board PUBLIC mdrv_warnings)
 
   # Skeleton firmware: boot + LED blink (P0 deliverable).
   if(MDRV_BUILD_SKELETON)
     mdrv_add_board(${MDRV_BOARD} mdrv_${MDRV_BOARD}_blink
       "boards/${MDRV_BOARD}/main.c"
     )
-    if(MDRV_BOARD STREQUAL "bluepill" AND MDRV_FLASH_KB)
-      target_link_options(mdrv_${MDRV_BOARD}_blink PRIVATE "-Wl,--defsym=__flash_kb=${MDRV_FLASH_KB}")
-    endif()
   endif()
 
-  if(MDRV_BUILD_EXAMPLES AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/CMakeLists.txt")
-    add_subdirectory(examples)
+  # P1 examples: wired directly when no A2-owned examples/CMakeLists.txt exists.
+  if(MDRV_BUILD_EXAMPLES)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/CMakeLists.txt")
+      add_subdirectory(examples)
+    else()
+      set(_mdrv_p1_examples "")
+      if(MDRV_ENABLE_DMA AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/dma_mem2mem/main.c")
+        list(APPEND _mdrv_p1_examples dma_mem2mem)
+      endif()
+      if(MDRV_ENABLE_UART AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/examples/uart_echo/main.c")
+        list(APPEND _mdrv_p1_examples uart_echo)
+      endif()
+      foreach(_example IN LISTS _mdrv_p1_examples)
+        mdrv_add_board(${MDRV_BOARD} mdrv_${MDRV_BOARD}_${_example}
+          "examples/${_example}/main.c"
+        )
+      endforeach()
+    endif()
   endif()
 endif()
 

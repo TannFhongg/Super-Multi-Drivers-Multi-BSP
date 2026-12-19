@@ -78,9 +78,19 @@ function(mdrv_add_board board target)
     "-nostdlib"
     "-Wl,--build-id=none"
   )
+  if(board STREQUAL "bluepill" AND MDRV_FLASH_KB)
+    target_link_options(${target} PRIVATE "-Wl,--defsym=__flash_kb=${MDRV_FLASH_KB}")
+  endif()
+
+  # IRQ glue lives in the static mdrv archive. startup.c already defines weak
+  # aliases for every vector, so the linker would never extract archive members
+  # holding the strong handlers; link mdrv as a whole archive so strong
+  # overrides win (ADR-0012). --gc-sections still drops unreferenced code.
   target_link_libraries(${target} PRIVATE
     mdrv::board
+    "-Wl,--whole-archive"
     mdrv::mdrv
+    "-Wl,--no-whole-archive"
     mdrv_warnings
     ${ARG_EXTRA_LIBS}
   )
