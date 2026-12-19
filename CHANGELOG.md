@@ -29,6 +29,14 @@ All notable changes to `mdrv` are documented here. The format follows
 - Host `mdrv_core` links the `mdrv_coverage` and `mdrv_sanitizers` interface
   targets when present so `src/core` objects receive instrumentation flags
   (REQ-QA-ARCH-004).
+- Private driver support headers and BSP-owned IRQ bindings (ADR-0015, response
+  to REQ-DRV-ARCH-003): `src/core/irq_bindings.h` declares
+  `mdrv_dma_owners[2][8]` / `mdrv_uart_owners[8]`, zero-initialised storage
+  lives in `boards/common/irq_bindings.c` and is linked once into each firmware
+  executable (`mdrv_add_board`, per-array sections, discarded when unused);
+  `src/core/dma_transfer.h` shares `mdrv_dma_transfer_t` and
+  `mdrv_dma_start_with_cb()` between `src/dma/` and `src/uart/`. Public v0.1
+  API unchanged.
 - `docs/design/refactor-1.md` (Refactor #1 snapshot; final cross-review of A2/A3
   P1 code deferred until those commits land).
 

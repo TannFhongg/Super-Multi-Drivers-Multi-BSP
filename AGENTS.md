@@ -146,4 +146,6 @@ boards/<b>/ ──► include/mdrv/board.h + src/port/common + CMSIS of that fam
 - ADR-0012: firmware linking (whole-archive `mdrv` for strong IRQ handlers).
 - ADR-0013: UART v1.0 OVER16-only and exact 2 % baud error contract.
 - ADR-0014: GNU libgcc compiler runtime linked last in firmware (no newlib).
+- ADR-0015: BSP-owned IRQ owner bindings (`src/core/irq_bindings.h` +
+  `boards/common/irq_bindings.c`) and shared `src/core/dma_transfer.h`.
 - ADR-0011: H743 kernel clock selections.
