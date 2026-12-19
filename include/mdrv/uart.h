@@ -103,8 +103,20 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_init(mdrv_uart_t *u, mdrv_uart_id_t id,
  * If an async transfer is active it is aborted and the callback receives
  * MDRV_EVENT_ABORTED once before the function returns. Idempotent.
  *
+ * The owner slot is released only after the peripheral is quiesced: NVIC
+ * line and interrupt sources masked, pending IRQ cleared, DMA request lines
+ * disabled and any bound DMA channel stopped (EN=0 observed; bounded retry
+ * if it was stuck). If hardware stop fails with MDRV_ERR_TIMEOUT, the call
+ * returns MDRV_ERR_TIMEOUT, emits no ABORTED yet, keeps the handle
+ * initialised and its owner slot claimed, leaves the borrowed buffer
+ * required to stay valid, and a later deinit retries and delivers ABORTED
+ * once. A successful mdrv_uart_abort() stops the active transfer(s) but keeps
+ * the handle initialised and the owner slot claimed for reuse.
+ *
  * @param u Handle.
- * @return MDRV_OK, MDRV_ERR_ARG (NULL).
+ * @return MDRV_OK, MDRV_ERR_ARG (NULL), MDRV_ERR_TIMEOUT (hardware did not
+ *         quiesce within the bounded stop; handle/slot retained, no callback
+ *         emitted yet).
  * @note task-safe, not ISR-safe.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_uart_deinit(mdrv_uart_t *u);
@@ -118,13 +130,19 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_deinit(mdrv_uart_t *u);
  * returns, including on TIMEOUT/error (hardware stopped, flags cleared).
  * timeout_ms == 0 performs one non-blocking check and returns TIMEOUT if the
  * transfer is not complete; the buffer is never accessed after return.
+ * Exception: if the internal bounded hardware stop times out (e.g. DMA EN
+ * stuck), the call returns MDRV_ERR_TIMEOUT with the direction left
+ * active/stuck (mdrv_uart_is_busy() stays true); the caller keeps @p buf
+ * valid until a later mdrv_uart_abort()/mdrv_uart_deinit() observes the
+ * hardware stopped. Blocking calls never invoke the user callback.
  *
  * @param u          Initialised handle.
  * @param buf        Data to send (not modified).
  * @param len        Byte count; 0 returns MDRV_OK without touching hardware.
  * @param timeout_ms 0 = non-blocking; MDRV_TIMEOUT_FOREVER = wait forever.
  * @return MDRV_OK, MDRV_ERR_ARG (NULL buf with len > 0), MDRV_ERR_STATE,
- *         MDRV_ERR_BUSY, MDRV_ERR_TIMEOUT, MDRV_ERR_DMA.
+ *         MDRV_ERR_BUSY, MDRV_ERR_TIMEOUT (transfer incomplete or hardware
+ *         stop timed out, see above), MDRV_ERR_DMA.
  * @note task-safe, not ISR-safe.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_uart_write(mdrv_uart_t *u, const uint8_t *buf, size_t len,
@@ -140,7 +158,9 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_write(mdrv_uart_t *u, const uint8_t *buf,
  * call returns the error status for that byte after stopping. In IRQ-ring mode
  * a byte received with an error flag is dropped from the ring and the error is
  * reported to the callback as MDRV_EVENT_ERROR. Blocking reads never invoke the
- * user callback; the handle is idle on return for every outcome.
+ * user callback; the handle is idle on return for every outcome except a
+ * bounded hardware-stop timeout, which leaves the direction active/stuck and
+ * keeps @p buf valid (see mdrv_uart_write()).
  *
  * @param u          Initialised handle.
  * @param buf        Destination buffer.
@@ -156,6 +176,14 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_read(mdrv_uart_t *u, uint8_t *buf, size_t
 /**
  * @brief Start an asynchronous write.
  *
+ * Arg/state/busy/unsupported rejection leaves the handle and any in-flight
+ * transfer unchanged. Once accepted, the buffer is borrowed: @p buf (and the
+ * callback context) must stay valid until the terminal event is delivered.
+ * If a later abort/deinit times out because the DMA channel EN did not clear
+ * (MDRV_ERR_TIMEOUT, no ABORTED yet), the hardware may still access @p buf:
+ * keep it valid until a bounded retry observes EN=0 and delivers ABORTED
+ * exactly once (or the transfer completes with its terminal event).
+ *
  * @param u   Initialised handle.
  * @param buf Borrowed buffer; must stay valid until the terminal callback.
  * @param len Byte count; 0 returns MDRV_OK and emits no callback.
@@ -168,6 +196,11 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_write_async(mdrv_uart_t *u, const uint8_t
 
 /**
  * @brief Start an asynchronous read.
+ *
+ * Same rejection, ownership and stuck-stop lifetime rules as
+ * mdrv_uart_write_async() (a BUSY rejection never disturbs an active
+ * transfer; a timed-out abort/deinit keeps the buffer borrowed until EN=0 is
+ * observed and ABORTED is delivered once).
  *
  * @param u   Initialised handle.
  * @param buf Borrowed buffer; must stay valid until the terminal callback.
@@ -184,14 +217,22 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_read_async(mdrv_uart_t *u, uint8_t *buf, 
  * Stops hardware immediately, clears flags and emits MDRV_EVENT_ABORTED once
  * per active direction. If nothing is active returns MDRV_OK with no callback.
  * ABORTED is emitted synchronously from the calling task context with the
- * handle's interrupts masked (documented exception to the ISR-context rule);
- * the callback must be ISR-safe. Calling abort/deinit from inside a callback
+ * handle's interrupts masked (documented exception to the ISR-context rule)
+ * only after the affected hardware has actually stopped (interrupt sources
+ * masked, EN=0 observed for DMA); the callback must be ISR-safe. A successful
+ * abort leaves the handle initialised and its owner slot claimed; only
+ * mdrv_uart_deinit() releases the instance. If a DMA channel EN does not clear
+ * within the bounded stop, returns MDRV_ERR_TIMEOUT and emits no ABORTED for
+ * that direction: the transfer stays active/stuck, the borrowed buffer and
+ * callback context must remain valid, and a later abort/deinit retries and
+ * delivers ABORTED exactly once. Calling abort/deinit from inside a callback
  * is not supported. A blocking call in progress on the same handle is not
  * affected by abort from another context (blocking calls are not reentrant).
  *
  * @param u   Handle.
  * @param dir Direction to abort (MDRV_DIR_TX, MDRV_DIR_RX or MDRV_DIR_BOTH).
- * @return MDRV_OK, MDRV_ERR_ARG (NULL or bad dir), MDRV_ERR_STATE.
+ * @return MDRV_OK, MDRV_ERR_ARG (NULL or bad dir), MDRV_ERR_STATE,
+ *         MDRV_ERR_TIMEOUT (hardware stop timed out; direction stays active).
  * @note task-safe, not ISR-safe, not reentrant.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_uart_abort(mdrv_uart_t *u, mdrv_dir_t dir);
@@ -223,7 +264,9 @@ MDRV_NODISCARD mdrv_status_t mdrv_uart_rx_ring_read(mdrv_uart_t *u, uint8_t *buf
  *
  * @param u   Handle.
  * @param dir Direction to query (MDRV_DIR_BOTH tests both).
- * @return `true` if the selected direction(s) are busy.
+ * @return `true` if the selected direction(s) are active, including while a
+ *         direction is stuck after a timed-out abort/deinit (DMA EN not yet
+ *         clear); `false` when idle.
  * @note ISR-safe, task-safe, reentrant.
  */
 bool mdrv_uart_is_busy(const mdrv_uart_t *u, mdrv_dir_t dir);

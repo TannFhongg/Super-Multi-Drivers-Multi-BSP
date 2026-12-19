@@ -79,6 +79,17 @@ typedef enum {
  * call returns. The caller buffer is not accessed after the function returns,
  * for any `timeout_ms` including @ref MDRV_TIMEOUT_NONBLOCKING. Blocking calls
  * never invoke the user callback; they consume completion internally.
+ *
+ * Stop-timeout exception (stuck hardware): "idle before return" and "buffer
+ * no longer referenced" hold only once the hardware has actually stopped
+ * (e.g. DMA channel EN reads 0, bounded wait). If the bounded stop times out
+ * the call returns @ref MDRV_ERR_TIMEOUT and must NOT report the handle idle
+ * or release the buffer: the direction stays marked active/stuck (is_busy
+ * true), the owner claim/clock is retained, and the caller keeps the buffer
+ * valid. A later bounded retry (abort/deinit) observes EN=0, releases the
+ * buffer and, for an async user transfer, delivers ABORTED exactly once to
+ * the async callback (never twice); blocking calls never invoke the user
+ * callback.
  */
 
 MDRV_EXTERN_C_END

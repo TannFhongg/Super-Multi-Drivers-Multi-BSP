@@ -25,9 +25,15 @@ and asked for explicit rules.
    start, poll once, stop hardware and return `TIMEOUT` if not complete.
    `MDRV_TIMEOUT_FOREVER` is an explicit caller opt-in only.
 4. **Buffer lifetime (blocking calls):** blocking transfers never leave a
-   background transfer; on TIMEOUT/error the hardware is stopped, flags cleared,
-   the handle returns to idle and the caller buffer is never accessed after
-   return. Blocking calls never invoke the user callback.
+   background transfer behind; on TIMEOUT/error the hardware is stopped, flags
+   cleared, the handle returns to idle and the caller buffer is never accessed
+   after return. Blocking calls never invoke the user callback. Stop-timeout
+   exception: if a bounded hardware stop (e.g. DMA EN awaited bounded by
+   `timeout_ms`/internal bound) times out, the call returns `MDRV_ERR_TIMEOUT`
+   and must NOT report the handle idle or release the buffer; the direction
+   stays active/stuck, the caller keeps the buffer valid until a later
+   `abort`/`deinit` observes the hardware stopped (EN=0) and delivers
+   `ABORTED` exactly once.
 5. **Zero-length transfer:** returns `MDRV_OK` without touching hardware; no
    callback for async zero-length; SPI does not assert CS.
 6. **Async transfers:** buffer is borrowed until the terminal callback; exactly
@@ -38,14 +44,25 @@ and asked for explicit rules.
    synchronously from the calling task context with interrupts masked (the one
    documented exception to ISR context); idle abort returns `MDRV_OK` with no
    callback; `deinit` during an active async transfer aborts and emits
-   `ABORTED` once before returning.
+   `ABORTED` once before returning. A successful `abort` stops the transfer
+   but keeps the handle initialised and the resource claim (owner slot and
+   shared controller clock) held for reuse; only a successful `deinit` (or
+   failed-init rollback) releases the claim. If a hardware stop times out
+   (stuck EN), `abort`/`deinit` returns `MDRV_ERR_TIMEOUT` without emitting
+   `ABORTED`: the claim and clock are retained, the buffer stays borrowed, and
+   a later retry emits `ABORTED` exactly once when EN=0 is observed. Never
+   signal safe buffer reuse before EN actually clears.
 8. **`init` on an initialised handle** returns `MDRV_ERR_STATE`; `init` does not
    auto-deinit. Config structs are copied; pointers in config need not outlive init.
 9. **Callback `cb == NULL`:** allowed; events are dropped, status is still
    returned by blocking calls and visible through state/error queries.
 10. **State after error:** after any terminal event or blocking error the handle
     is idle again and can be reused without `init`; the peripheral is left in a
-    safe state (CS released, STOP issued where applicable).
+    safe state (CS released, STOP issued where applicable). Rejection errors
+    (ARG/STATE/BUSY/UNSUPPORTED) leave an in-flight transfer untouched. A
+    channel stuck at stop (EN not clearing within the bounded wait) is not
+    idle: the handle stays claimed/busy until a later bounded retry observes
+    EN=0.
 11. **UART RX errors:** the byte is read (clears the flag) and delivered; the
     call returns the error status for that byte. In IRQ ring mode an error byte
     is dropped from the ring and reported as `MDRV_EVENT_ERROR`.

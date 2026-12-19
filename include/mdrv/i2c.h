@@ -91,8 +91,18 @@ MDRV_NODISCARD mdrv_status_t mdrv_i2c_bus_init(mdrv_i2c_bus_t *bus, mdrv_i2c_id_
 /**
  * @brief De-initialise the bus, aborting any active transfer (callback ABORTED).
  *
+ * If a transfer is active it is stopped and ABORTED is emitted once, but only
+ * after the hardware is quiesced (STOP issued, flags cleared, bounded stop).
+ * If the bounded hardware stop times out (e.g. a bound DMA channel EN does not
+ * clear), returns MDRV_ERR_TIMEOUT with no ABORTED yet, keeps the handle
+ * initialised and its claim held, and keeps the borrowed buffers valid until
+ * a later deinit/abort retry observes the hardware stopped and delivers
+ * ABORTED exactly once. A successful deinit releases the claim and clears the
+ * handle.
+ *
  * @param bus Handle.
- * @return MDRV_OK, MDRV_ERR_ARG.
+ * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_TIMEOUT (stop timed out; handle and
+ *         buffers retained, no callback emitted yet).
  * @note task-safe, not ISR-safe. Idempotent.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_i2c_bus_deinit(mdrv_i2c_bus_t *bus);
@@ -197,11 +207,19 @@ MDRV_NODISCARD mdrv_status_t mdrv_i2c_read_async(mdrv_i2c_bus_t *bus,
  * @brief Abort the active asynchronous transfer.
  *
  * Stops the hardware, issues STOP, clears flags and emits MDRV_EVENT_ABORTED
- * once from the calling task context with interrupts masked. Returns MDRV_OK
- * with no callback when nothing is active.
+ * once from the calling task context with interrupts masked, only after the
+ * hardware has actually stopped (bounded). Returns MDRV_OK with no callback
+ * when nothing is active. A successful abort keeps the handle initialised and
+ * its claim held for reuse; only a successful deinit or failed-init rollback
+ * releases the claim. If the bounded stop times out, returns MDRV_ERR_TIMEOUT
+ * with no ABORTED yet: the transfer stays active/stuck and the borrowed
+ * buffers stay valid until a later abort/deinit retry observes the hardware
+ * stopped and delivers ABORTED exactly once. Rejected starts
+ * (ARG/STATE/BUSY/UNSUPPORTED) leave any in-flight transfer untouched.
  *
  * @param bus Handle.
- * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE.
+ * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_TIMEOUT (stop timed
+ *         out; transfer stays active/stuck, buffers retained, no callback yet).
  * @note task-safe, not ISR-safe, not reentrant.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_i2c_abort(mdrv_i2c_bus_t *bus);

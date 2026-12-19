@@ -41,10 +41,15 @@ typedef struct {
  * into the handle before returning, so the descriptor itself (for example a
  * stack temporary in the caller) need not outlive this call. Only the memory
  * buffer @p transfer->mem (borrowed data) and the @p transfer->ctx pointer
- * passed to the terminal callback must remain valid until the terminal
- * callback fires or the transfer is aborted. The buffer must satisfy the
- * public DMA buffer rules (mdrv_dma_buf_check): the implementation applies
- * the same buffer/cache validation as mdrv_dma_start().
+ * passed to the terminal callback must remain valid until the terminal event
+ * is delivered. If a stop/abort times out with the channel still enabled
+ * (EN stuck), the hardware may still access the buffer: keep the buffer and
+ * ctx valid until a later bounded retry observes EN=0 and delivers ABORTED
+ * exactly once (or the transfer completes normally with its terminal
+ * callback). Never release or signal buffer reuse before EN=0 is observed.
+ * The buffer must satisfy the public DMA buffer rules (mdrv_dma_buf_check):
+ * the implementation applies the same buffer/cache validation as
+ * mdrv_dma_start().
  *
  * @param d        Initialised DMA handle.
  * @param transfer Transfer descriptor; must be non-NULL with count > 0.

@@ -62,7 +62,14 @@ terminal callback. DMA buffers must satisfy `mdrv_dma_buf_check` (32-byte
 alignment and DMA-reachable memory on H743; ADR-0004). Violations return
 `MDRV_ERR_ARG` before the transfer starts. Blocking calls never leave a
 transfer behind: on timeout/error the hardware is stopped and the buffer is not
-touched after return (`MDRV_TIMEOUT_NONBLOCKING` is a single check).
+touched after return (`MDRV_TIMEOUT_NONBLOCKING` is a single check). Stop
+exception: if the bounded hardware stop times out (EN stuck), the call returns
+`MDRV_ERR_TIMEOUT` with the direction still active and the buffer still
+borrowed; a later `abort`/`deinit` retries the bounded stop and delivers
+`ABORTED` exactly once when EN=0 is observed. A successful `abort` stops the
+transfer but keeps the handle initialised and its owner claim/clock held; only
+a successful `deinit` (or failed-init rollback) releases the claim. Rejected
+starts (`ARG/STATE/BUSY/UNSUPPORTED`) never disturb an in-flight transfer.
 
 ### 9. Capability-driven
 Features not present on the family/part return `MDRV_ERR_UNSUPPORTED` at
@@ -90,7 +97,11 @@ device does not re-init the bus (ADR-0005).
 | Async start while busy | `MDRV_ERR_BUSY` |
 | Blocking call while async active | `MDRV_ERR_BUSY` |
 | `abort` when idle | `MDRV_OK`, no callback |
-| `deinit` while async active | Hardware stopped, `ABORTED` once, then handle cleared |
+| `abort` success | Transfer stopped, `ABORTED` once; handle stays initialised, owner claim/clock held for reuse |
+| `abort`/`deinit` stop timeout | `MDRV_ERR_TIMEOUT`, no `ABORTED` yet, claim/clock/buffer retained, handle busy; later retry emulates once on EN=0 |
+| `deinit` while async active | Hardware quiesced (EN=0 observed), `ABORTED` once, then owner slot released and handle cleared |
+| Stuck DMA stop (EN not 0) | `MDRV_ERR_TIMEOUT`; never reported idle, never re-programmed, claim retained |
+| Start rejected (ARG/STATE/BUSY/UNSUPPORTED) | In-flight transfer untouched |
 | `init` on initialised handle | `MDRV_ERR_STATE` |
 | Callback | ISR context, exactly one terminal event `COMPLETE/ERROR/ABORTED`, no START |
 | `cb == NULL` | Allowed; events dropped |

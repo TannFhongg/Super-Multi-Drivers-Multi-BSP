@@ -23,13 +23,27 @@
  *   short mdrv_crit_lock() critical section; the lock is never held across
  *   hardware waits or callbacks.
  * - Init ordering: publish the owner only for a handle that has passed ARG/
- *   STATE/BUSY validation; a failed port init must clear the slot again.
- * - Release ordering (deinit/abort): mask and clear stale IRQ state (NVIC +
- *   peripheral sources/flags) before clearing the owner slot, so an IRQ
- *   handler entered during teardown cannot observe a released or half-cleared
- *   handle. Never clear the slot while an IRQ for that resource can still
- *   fire; roll back failed init the same way.
- * - A stale IRQ that still finds an empty slot is a no-op.
+ *   STATE/BUSY validation; a failed port init (or stuck-EN timeout during
+ *   init) must clear the slot it set (rollback) before returning.
+ * - Owner lifetime: a slot stays bound for the whole initialised lifetime of
+ *   the handle, including across mdrv_*_abort() (a successful abort stops the
+ *   transfer but keeps the handle initialised and the owner claimed for
+ *   reuse). The slot is cleared only on (a) a successful deinit after the
+ *   hardware is quiesced (IRQ masked/sources+flags cleared, EN=0 observed),
+ *   or (b) failed-init rollback. A stuck-EN stop timeout keeps the slot
+ *   claimed and the handle busy; retry a bounded stop later.
+ * - Release ordering: mask and clear stale IRQ state (NVIC pending +
+ *   peripheral sources/flags) and observe the hardware idle before clearing
+ *   the owner slot, so an IRQ handler entered during teardown cannot observe
+ *   a released or half-cleared handle. Never clear the slot while an IRQ for
+ *   that resource can still fire. Do not report the buffer as reusable or
+ *   deliver a terminal callback before the hardware has actually stopped
+ *   (EN=0) — otherwise a later retry could still touch the buffer.
+ * - Exactly-once notification: terminal events (COMPLETE/ERROR/ABORTED) are
+ *   emitted at most once per accepted transfer; a timed-out abort/deinit
+ *   emits nothing until a later retry observes EN=0 and then emits ABORTED
+ *   once.
+ * - A stale IRQ that finds an empty slot is a no-op.
  *
  * This is an internal header under src/core/, not part of the public API.
  */
