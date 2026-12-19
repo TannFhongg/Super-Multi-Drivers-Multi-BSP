@@ -54,11 +54,11 @@ enum { PS_MAGIC = 0, PS_CTRL, PS_STREAM, PS_CFG, PS_FLAGS, PS_WORDS_USED };
 #define CFG_REQ_MASK 0x7FUL
 #define FLAG_STARTED (1UL << 0U)
 /* A terminal event was detected in ISR context but EN had not yet cleared.
- * The stream is contained: the NVIC line is masked and the hardware terminal
- * flag is left set so the level line stays asserted without storming the CPU.
- * The terminal status is remembered in *ps; once EN is observed 0 the line is
- * re-armed so the real vector delivers the terminal event exactly once, or a
- * bounded task stop/abort supersedes it. */
+ * The stream is contained (NVIC line masked, flags cleared) and the terminal
+ * status is remembered in *ps so a later irq_ack() retry (A2 deferred ISR
+ * tick) delivers it exactly once EN reads 0. While deferred, irq_ack()
+ * returns false and sets *out_status = MDRV_ERR_TIMEOUT as the explicit
+ * defer marker. */
 #define FLAG_PENDING_TC (1UL << 1U)
 #define FLAG_PENDING_ERR (1UL << 2U)
 #define FLAG_PENDING_MASK (FLAG_PENDING_TC | FLAG_PENDING_ERR)
@@ -382,26 +382,26 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
     return (cleared != 0U) ? MDRV_OK : MDRV_ERR_TIMEOUT;
 }
 
-/* ISR-safe terminal commit: mask the NVIC line, clear EN and report the
- * terminal event only when EN is observed 0 (RM0433 §15.3.17: the stream must
- * be disabled before the buffer can be reused). If EN is still 1 the stream is
- * contained: the NVIC line stays masked and the hardware terminal flag is
- * left asserted (so the level-sensitive DMA interrupt line stays asserted for
- * a later NVIC re-arm), and the terminal status is remembered in *ps. Never
- * waits or retries in a loop here. */
+/* ISR-safe terminal commit: mask the NVIC line, clear EN and flags, and only
+ * report the terminal event when EN is observed 0 (RM0433 §15.3.17: the stream
+ * must be disabled before the buffer can be reused). If EN is still 1 the
+ * stream is contained and the terminal status is remembered in *ps; the call
+ * returns false with *out_status = MDRV_ERR_TIMEOUT so the portable core marks
+ * the channel deferred and retries irq_ack() later (deferred ISR tick) once
+ * EN reads 0. Never waits or retries in a loop here. */
 static bool terminal_if_disabled(mdrv_dma_port_state_t *ps, uint32_t ci, uint32_t s,
                                  mdrv_status_t status, mdrv_status_t *out_status) {
     volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
     mask_irq(ci, s);
     reg_clear_bits32(cr, DMA_SxCR_EN);
+    clear_stream_flags(ci, s);
+    ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
     if ((reg_read32(cr) & DMA_SxCR_EN) == 0U) {
-        clear_stream_flags(ci, s);
-        ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
         *out_status = status;
         return true;
     }
-    ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
     ps->words[PS_FLAGS] |= (status == MDRV_OK) ? FLAG_PENDING_TC : FLAG_PENDING_ERR;
+    *out_status = MDRV_ERR_TIMEOUT;
     return false;
 }
 
@@ -445,30 +445,7 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
 }
 
 void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps) {
-    uint32_t ci = 0U;
-    uint32_t s = 0U;
-    if (!ps_decode(ps, &ci, &s)) {
-        return;
-    }
-    if ((ps->words[PS_FLAGS] & FLAG_PENDING_MASK) == 0U) {
-        return;
-    }
-    /* A contained terminal event waits for EN=0. Once the stream is observed
-     * disabled, re-arm the NVIC line: the retained hardware terminal flag
-     * keeps the level-sensitive DMA interrupt line asserted, so the real
-     * vector fires in ISR context and delivers the terminal event exactly
-     * once. Called from the portable wait loop (task context, interrupts
-     * enabled); never from the ISR. */
-    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
-    if ((reg_read32(cr) & DMA_SxCR_EN) == 0U) {
-        nvic_enable_irq(stream_irqn(ci, s));
-#if defined(MDRV_HOST_TEST) && MDRV_HOST_TEST
-        /* The host NVIC hook only records the enable; simulate the vector
-         * entry so shadow tests observe the same deferred delivery as the
-         * target (mirrors the host fake port's wait_poll). */
-        mdrv_dma_irq_handler((mdrv_dma_ctrl_t)ci, (uint8_t)s);
-#endif
-    }
+    (void)ps;
 }
 
 void mdrv_dma_port_cache_clean(const void *addr, size_t len) {
