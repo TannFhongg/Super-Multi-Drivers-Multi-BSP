@@ -98,11 +98,24 @@ typedef struct {
 /**
  * @brief Initialise a DMA channel and claim the underlying stream/channel.
  *
+ * The controller bus clock is shared by all channels/streams of that
+ * controller: it is enabled when the first handle on the controller is
+ * initialised and is gated off only when the last handle of that controller
+ * is released (abort/deinit). Initialising one channel must never reset or
+ * disable the clock of another active channel on the same controller.
+ *
+ * If the stream/channel still has EN set from a previous transfer, the
+ * implementation performs a bounded wait for EN=0 before reprogramming it
+ * (never unbounded, never reprogramming an active channel). If EN does not
+ * clear within that internal bound the call fails with MDRV_ERR_TIMEOUT and
+ * the stream/channel is not left claimed by this handle.
+ *
  * @param d   Caller-owned handle storage.
  * @param cfg Channel configuration (copied; need not outlive the call).
  * @return MDRV_OK, MDRV_ERR_ARG (NULL, invalid channel/request), MDRV_ERR_STATE
  *         (handle already initialised), MDRV_ERR_BUSY (stream/channel already
- *         claimed by another handle).
+ *         claimed by another handle), MDRV_ERR_TIMEOUT (channel did not
+ *         become idle within the bounded internal wait).
  * @note task-safe, not ISR-safe, not reentrant per handle.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_t *cfg);
@@ -113,10 +126,14 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_init(mdrv_dma_t *d, const mdrv_dma_config_
  * If an async transfer is active it is aborted and the callback receives
  * MDRV_EVENT_ABORTED once synchronously from the calling task context (with
  * handle interrupts masked) before the function returns. Idempotent: calling it
- * on an uninitialised handle returns MDRV_OK.
+ * on an uninitialised handle returns MDRV_OK. If the channel EN bit cannot be
+ * cleared within the bounded internal wait, the handle stays bound to the
+ * channel (MDRV_ERR_TIMEOUT) and the shared controller clock is kept enabled
+ * while any other channel of that controller remains claimed.
  *
  * @param d Handle.
- * @return MDRV_OK, MDRV_ERR_ARG (NULL).
+ * @return MDRV_OK, MDRV_ERR_ARG (NULL), MDRV_ERR_TIMEOUT (channel disable
+ *         timed out; handle/channel are not released).
  * @note task-safe, not ISR-safe.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_dma_deinit(mdrv_dma_t *d);
@@ -134,7 +151,13 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_deinit(mdrv_dma_t *d);
  * @param periph_addr Peripheral data register address (memory source for MEM2MEM).
  * @param count       Number of items (of the configured width); must be > 0.
  * @return MDRV_OK, MDRV_ERR_ARG (NULL/bad buffer/count 0), MDRV_ERR_STATE,
- *         MDRV_ERR_BUSY (transfer already active), MDRV_ERR_UNSUPPORTED.
+ *         MDRV_ERR_BUSY (transfer already active), MDRV_ERR_UNSUPPORTED,
+ *         MDRV_ERR_TIMEOUT (channel did not become idle within the bounded
+ *         internal wait before reprogramming; the channel is not restarted).
+ * @note Before reprogramming, the implementation waits bounded for the
+ *       stream/channel EN bit to read 0; it never reprograms or reuses a
+ *       still-active channel. On any start failure the handle returns to
+ *       idle and no terminal callback is emitted.
  * @note task-safe, not ISR-safe. Exactly one terminal callback is emitted;
  *       starting a new transfer from inside the callback is not supported.
  */
@@ -160,7 +183,9 @@ MDRV_NODISCARD mdrv_status_t mdrv_dma_wait(mdrv_dma_t *d, uint32_t timeout_ms);
  * transfer was active. Calling it while idle returns MDRV_OK with no callback.
  *
  * @param d Handle.
- * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE.
+ * @return MDRV_OK, MDRV_ERR_ARG, MDRV_ERR_STATE, MDRV_ERR_TIMEOUT (channel
+ *         EN did not clear within the bounded internal wait; the handle stays
+ *         bound to the channel so a later abort/deinit can retry).
  * @note task-safe, not ISR-safe, not reentrant.
  */
 MDRV_NODISCARD mdrv_status_t mdrv_dma_abort(mdrv_dma_t *d);
