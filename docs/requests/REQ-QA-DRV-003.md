@@ -4,7 +4,7 @@
 - **To**: A2 (Drivers)
 - **Phase**: P1 Vertical slice
 - **Priority**: High (blocks P1 acceptance and real-backend coverage)
-- **Status**: Open
+- **Status**: Closed. [A2 documented the fixes](../handoff/A2-P1.md) and [A3 accepted the regression results](../handoff/A3-P1.md) in section 12 of each handoff.
 - **Reviewed A2 commit**: `64d5e81` (combined in isolated scratch with base `0d870fb`,
   A1 `b814f1c`, A3 `ed85321` + QA support `88e2374` / `4f5c733`)
 

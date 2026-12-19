@@ -4,7 +4,7 @@
 - **To**: A1 (Architect)
 - **Phase**: P1 Vertical slice
 - **Priority**: High (P1 IRQ / DMA conflict design; no public API change requested)
-- **Status**: Open
+- **Status**: Closed. A1 accepted the revised contract under ADR-0015. See the A1 response and A2 follow-up below.
 
 ---
 

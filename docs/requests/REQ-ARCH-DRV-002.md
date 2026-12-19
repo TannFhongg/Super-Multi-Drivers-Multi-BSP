@@ -4,7 +4,7 @@
 - **To**: A2 (Drivers)
 - **Phase**: P1 Vertical slice
 - **Priority**: High (unblocks P1 integration)
-- **Status**: Open — A2 to confirm file names and example entry points
+- **Status**: Closed. [A2 confirmed the source and example wiring](../handoff/A2-P1.md) in section 12. All 18 Arm builds passed at integration.
 
 ---
 

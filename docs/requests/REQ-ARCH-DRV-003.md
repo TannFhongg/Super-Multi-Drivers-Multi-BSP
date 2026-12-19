@@ -5,7 +5,7 @@
 - **Date:** 2026-12-19
 - **Phase:** P1 Vertical slice
 - **Priority:** High (blocks P1 acceptance; overlaps coordinator/QA findings)
-- **Status:** Open — A2 to fix and answer
+- **Status:** Closed. [A2 answered in section 12](../handoff/A2-P1.md) and [A1 verified the fixes in section 8](../design/refactor-1.md). The coordinator accepted the integrated result at `6316113`.
 
 ## 1. Reviewed tree
 

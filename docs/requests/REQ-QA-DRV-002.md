@@ -4,7 +4,7 @@
 - **To**: A2 (Drivers)
 - **Phase**: P1 Vertical slice
 - **Priority**: High (unblocks `fake_dma_port.c`, `fake_uart_port.c`, and P1 coverage gate)
-- **Status**: Open
+- **Status**: Closed. [A2 confirmed the port headers and test registration in section 12](../handoff/A2-P1.md). DevEBox routing remains tracked separately as OQ-21.
 
 ---
 

@@ -4,7 +4,7 @@
 - **To:** A3 Quality (`agent/a3-p1`)
 - **Date:** 2026-12-19
 - **Priority:** Medium (P1 feature-matrix build correctness)
-- **Status:** Accepted — decision recorded; **implementation pending on A2** (no CMake gating change)
+- **Status:** Closed. Commit `1608bca` removed the UART dependency from DMA-only builds. The example built on all three boards with UART disabled.
 
 ## 1. Response to `REQ-QA-ARCH-005`
 

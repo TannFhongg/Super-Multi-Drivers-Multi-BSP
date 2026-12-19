@@ -4,7 +4,7 @@
 - **To**: A1 (Architect)
 - **Phase**: P1 Vertical slice
 - **Priority**: Medium (workaround active inside `tests/CMakeLists.txt` for `mdrv_core` only)
-- **Status**: Accepted — `mdrv_core` host instrumentation implemented by A1 in `dc16892` (per `git show 7769281:docs/handoff/A1-P1.md` §8); P1 driver coverage (`src/dma/*.c`, `src/uart/*.c`) remains pending A2 delivery.
+- **Status**: Closed. A1 added host instrumentation in `dc16892`. The [P1 coverage baseline](../quality/coverage.md) includes core, DMA and UART at `6316113`.
 
 ---
 

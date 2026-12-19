@@ -65,6 +65,7 @@ Owned by Agent 3 (Quality). Implements `03_AGENT_QUALITY.md` §5.4.
   coverage reflects real backend code (interim `86.97%` line / `87.69%` branch in the combined
   scratch overlay). Portable coverage remains `95.50%` line / `80.69%` branch with core module
   `94.17%` / `100.00%` and baud math `18/18` branches.
-- `ci/coverage-baseline.json` is intentionally **not** re-baselined until A2's fixed code and
-  regression tests land; the existing baseline still enforces the core ratchet (`94.17%` line,
-  `100%` branch) and P1 portable floor (`75%` line).
+- The P1 baseline at `6316113` covers core, DMA and UART. The combined portable
+  result is 95.99% of lines (1292/1346) and 83.64% of branches (644/770).
+  The core module keeps its previous 94.17% line and 100% branch baseline.
+  The P1 line floor remains 75%. The baud calculation covered all 18 branches.

@@ -4,7 +4,7 @@
 - **To**: A1 (Architect)
 - **Phase**: P1 Vertical slice
 - **Priority**: Medium (feature-matrix build correctness)
-- **Status**: Open
+- **Status**: Closed. [A1 approved UART-independent operation](REQ-ARCH-QA-002.md). Commit `1608bca` passed the DMA-only build on all three boards.
 
 ## Summary
 

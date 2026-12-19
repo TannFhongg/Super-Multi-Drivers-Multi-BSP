@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "phase": "P1",
-  "commit": "0d870fb",
+  "commit": "6316113cf78f2e35cd9623af16a00a1d17538b00",
   "scope": [
     "src/core",
     "src/i2c",
@@ -11,13 +11,21 @@
     "src/can"
   ],
   "overall": {
-    "line_pct": 94.17,
-    "branch_pct": 100.0
+    "line_pct": 95.99,
+    "branch_pct": 83.64
   },
   "modules": {
     "core": {
       "line_pct": 94.17,
       "branch_pct": 100.0
+    },
+    "dma": {
+      "line_pct": 97.18,
+      "branch_pct": 81.89
+    },
+    "uart": {
+      "line_pct": 95.36,
+      "branch_pct": 82.83
     }
   }
 }

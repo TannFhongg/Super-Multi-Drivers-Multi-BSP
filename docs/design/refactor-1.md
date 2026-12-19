@@ -6,9 +6,9 @@
   Historical cross-review at `64d5e81` + `d0712ef` (**NOT accepted** at that
   time) is preserved verbatim below in §§1–7; its blockers are reconciled in
   §8. Coordinator verified the 18/18 WERROR Arm build matrix, ELF `nm` checks
-  and 338-file source match (see §8.5); final P1 merge sign-off, REQ closure
-  records, coverage re-baselining and CI/Linux gates remain pending, and
-  hardware remains `UNTESTED-HW`.
+  and 338-file source match (see §8.5). The coordinator accepted the local
+  integration at `6316113` and recorded request resolutions and the new
+  coverage baseline. Remote CI and hardware remain unverified (`UNTESTED-HW`).
 - **Date:** 2026-12-19 (historical); updated 2026-12-20 (final re-review)
 - **Owner:** A1 Architect (gatekeeper for Refactor #1/#2/#final)
 - **Scope reviewed:** `include/`, `src/core/`, `src/dma/`, `src/uart/`,
@@ -483,10 +483,6 @@ All 14 items from §3a are **RESOLVED** in `review-queue12`:
   - Hardware HIL: `UNTESTED-HW`; DevEBox H743 schematic / OQ-21 open.
   - Local environment gaps: `host-test-asan` unavailable on MSYS2;
     clang-tidy/cppcheck/gcovr/doxygen absent locally (CI/Linux scope).
-  - Housekeeping before P1 close: `REQ-ARCH-DRV-003.md` line 8 still reads
-    `Open — A2 to fix and answer` in the snapshot; A3
-    `ci/coverage-baseline.json` re-baseline for P1 modules; coordinator final
-    P1 merge sign-off.
   - Deferred to Refactor #2 (P2): `spin_until_masked_eq()` 3-way BSP copy,
     DMA F4/H7 stream skeleton extraction (2 copies), and CMake source-selection
     table if P2/P3 branches grow.

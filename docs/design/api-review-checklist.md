@@ -121,7 +121,6 @@ peripheral; mark `PASS` / `N/A` (with reason) / `FAIL` (blocks freeze).
      `-DMDRV_WERROR=ON` Arm builds on `review-queue12`, ELF `nm` strong
      default DMA/UART vectors vs weak IRQ-off vectors with
      `mdrv_dma_deferred_tick()` linked when DMA is on and absent when off, and
-     all 338 tracked files matching reviewed sources. Non-API remaining items:
-     DevEBox OQ-21 / `UNTESTED-HW`, coordinator final P1 merge sign-off,
-     `ci/coverage-baseline.json` re-baseline, and CI/Linux sanitizer/lint
-     gates.
+     all 338 tracked files matching reviewed sources. The local integration
+     and coverage baseline reference `6316113`. DevEBox OQ-21, hardware
+     validation and Linux sanitizer/lint checks remain open.
