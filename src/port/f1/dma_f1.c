@@ -37,6 +37,13 @@ enum { PS_MAGIC = 0, PS_CTRL, PS_CH, PS_CFG, PS_FLAGS, PS_WORDS_USED };
 #define CFG_PRIO_SHIFT 3U
 #define CFG_WIDTH_MASK 0x3UL
 #define CFG_PRIO_MASK 0x3UL
+/* Deferred terminal status: a real TC/TE was observed in ISR context while
+ * EN was still 1. The NVIC line is masked and the hardware flag retained; the
+ * status is remembered in *ps so a later irq_ack() delivers it once EN reads
+ * 0 (never before: hardware may still access the borrowed buffer). */
+#define FLAG_PENDING_TC (1UL << 0U)
+#define FLAG_PENDING_ERR (1UL << 1U)
+#define FLAG_PENDING_MASK (FLAG_PENDING_TC | FLAG_PENDING_ERR)
 
 /* Short bounded internal wait for EN=0 before (re)programming (no timeout
  * parameter on init/start; matches the portable core's stop timeout). */
@@ -257,6 +264,7 @@ mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
         return MDRV_ERR_TIMEOUT;
     }
     clear_channel_flags(ch);
+    ps->words[PS_FLAGS] &= ~(uint32_t)FLAG_PENDING_MASK;
     reg_write32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CPAR)), periph_addr);
     reg_write32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CMAR)), (uint32_t)(uintptr_t)mem);
     reg_write32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CNDTR)), count);
@@ -285,30 +293,42 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
     reg_clear_bits32(ccr, DMA_CCR_EN | DMA_CCR_TCIE | DMA_CCR_TEIE | DMA_CCR_HTIE);
     bool cleared = wait_en_cleared(ccr, timeout_ms);
     clear_channel_flags(ch);
+    ps->words[PS_FLAGS] &= ~(uint32_t)FLAG_PENDING_MASK;
     return cleared ? MDRV_OK : MDRV_ERR_TIMEOUT;
 }
 
 /* Finish a terminal event without blocking in the ISR. The NVIC line is
- * masked so a still-set flag cannot storm. If EN does not read 0 yet, leave
- * the terminal flag set and return false: the event stays pending and is
- * reported by a later irq_ack() once EN has cleared. */
-static bool irq_ack_terminal(uint32_t ch, mdrv_status_t status, mdrv_status_t *out_status) {
+ * masked so a still-set flag cannot storm. If EN does not read 0 yet, retain
+ * the terminal status in *ps and leave the hardware flag set (ES096 §2.4.1:
+ * no GIF clear while active), returning false with *out_status set to the
+ * deferred marker MDRV_ERR_TIMEOUT. A later irq_ack() reports it once. */
+static bool irq_ack_terminal(mdrv_dma_port_state_t *ps, uint32_t ch, mdrv_status_t status,
+                             mdrv_status_t *out_status) {
     mask_irq(ch);
     volatile uint32_t *ccr = ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR));
-    reg_clear_bits32(ccr, DMA_CCR_EN);
+    reg_clear_bits32(ccr, DMA_CCR_EN | DMA_CCR_TCIE | DMA_CCR_TEIE | DMA_CCR_HTIE);
     if ((reg_read32(ccr) & DMA_CCR_EN) != 0U) {
+        ps->words[PS_FLAGS] &= ~(uint32_t)FLAG_PENDING_MASK;
+        ps->words[PS_FLAGS] |= (status == MDRV_OK) ? FLAG_PENDING_TC : FLAG_PENDING_ERR;
+        *out_status = MDRV_ERR_TIMEOUT;
         return false;
     }
     clear_channel_flags(ch);
+    ps->words[PS_FLAGS] &= ~(uint32_t)FLAG_PENDING_MASK;
     *out_status = status;
     return true;
 }
 
-bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status) {
-    uint32_t ch = 0U;
-    if ((out_status == NULL) || !ps_decode(ps, &ch)) {
-        return false;
-    }
+/* Retry of a deferred terminal event: report it only once EN reads 0. */
+static bool irq_ack_pending(mdrv_dma_port_state_t *ps, uint32_t ch,
+                            mdrv_status_t *out_status) {
+    uint32_t pending = ps->words[PS_FLAGS] & FLAG_PENDING_MASK;
+    mdrv_status_t status = ((pending & FLAG_PENDING_ERR) != 0U) ? MDRV_ERR_DMA : MDRV_OK;
+    return irq_ack_terminal(ps, ch, status, out_status);
+}
+
+static bool irq_ack_flags(mdrv_dma_port_state_t *ps, uint32_t ch,
+                          mdrv_status_t *out_status) {
     uint32_t shift = CH_SHIFT(ch);
     uint32_t flags = reg_read32(isr_reg()) >> shift;
     bool te = (flags & FLAG_TE_MASK) != 0U;
@@ -326,27 +346,24 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
         return false;
     }
     /* F1 keeps EN set after TC/TE (RM0008 §13.4.3); disable and mask IRQ. */
-    return irq_ack_terminal(ch, te ? MDRV_ERR_DMA : MDRV_OK, out_status);
+    return irq_ack_terminal(ps, ch, te ? MDRV_ERR_DMA : MDRV_OK, out_status);
+}
+
+bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status) {
+    uint32_t ch = 0U;
+    if ((out_status == NULL) || !ps_decode(ps, &ch)) {
+        return false;
+    }
+    if ((ps->words[PS_FLAGS] & FLAG_PENDING_MASK) != 0U) {
+        return irq_ack_pending(ps, ch, out_status);
+    }
+    return irq_ack_flags(ps, ch, out_status);
 }
 
 void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps) {
-    uint32_t ch = 0U;
-    if (!ps_decode(ps, &ch)) {
-        return;
-    }
-    uint32_t shift = CH_SHIFT(ch);
-    uint32_t flags = reg_read32(isr_reg()) >> shift;
-    bool te = (flags & FLAG_TE_MASK) != 0U;
-    bool tc = (flags & FLAG_TC_MASK) != 0U;
-    if ((!te && !tc) || (!te && ((ps->words[PS_CFG] & CFG_CIRC_BIT) != 0U))) {
-        return;
-    }
-    volatile uint32_t *ccr = ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR));
-    if ((reg_read32(ccr) & DMA_CCR_EN) == 0U) {
-        /* Deferred terminal is now safe: re-arm the NVIC line so the
-         * portable dispatcher delivers the pending terminal event. */
-        nvic_enable_irq(channel_irqn(ch));
-    }
+    /* The BSP SysTick deferred-DMA hook is the sole retry route; the task-side
+     * wait loops never re-arm or synthesize an IRQ. */
+    (void)ps;
 }
 
 void mdrv_dma_port_cache_clean(const void *addr, size_t len) {
