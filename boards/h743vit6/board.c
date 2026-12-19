@@ -1,8 +1,10 @@
 /*
  * board.c — H743VIT6 (STM32H743VIT6, LQFP100, Cortex-M7) BSP.
  *
- * Board assumption: WeAct Studio STM32H7xx CoreBoard V1.2 (ADR-0010): 25 MHz HSE,
- * LED PE3 (active high), USB-C on PA11/PA12.
+ * Board: DevEBox STM32H743VIT6 (LQFP100) per ADR-0010 (P0 assumed WeAct
+ * CoreBoard V1.2): 25 MHz HSE (P0 configuration, not measured), LED PE3
+ * active high (P0 blink user-confirmed), USB-C on PA11/PA12. DevEBox pin
+ * routing is to be confirmed against its schematic (UART P1 review).
  *
  * Clock tree (RM0433 Rev 9 §8.5, §8.7; DS12110 Rev 11 Table 112):
  *   HSE 25 MHz -> PLL1: DIVM1=5 -> 5 MHz; x DIVN1=192 -> VCO 960 MHz (wide range);
@@ -411,7 +413,7 @@ void board_init(void) {
         SysTick->CTRL = 0UL;
     }
 
-    /* Status LED PE3: output push-pull, high speed, active high (WeAct CoreBoard). */
+    /* Status LED PE3: output push-pull, high speed, active high (ADR-0010). */
     (void)rcc_periph_enable(RCC_PERIPH_GPIOE);
     reg_rmw32(&GPIOE->MODER, 0x3UL << (3U * 2U), 0x1UL << (3U * 2U));
     reg_clear_bits32(&GPIOE->OTYPER, 1UL << 3U);

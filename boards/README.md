@@ -4,7 +4,7 @@
 |---|---|---|---|---|---|---|---|---|---|---|
 | `bluepill` | STM32F103C8T6 | Cortex-M3 | 72 MHz | 72 MHz | 36 MHz | 72 MHz | — | 64 KB (128 KB clone via `-DMDRV_FLASH_KB=128`) | 20 KB | 8 MHz |
 | `blackpill` | STM32F411CEU6 | Cortex-M4F | 100 MHz | 100 MHz | 50 MHz | 100 MHz | — | 512 KB | 128 KB | 25 MHz |
-| `h743vit6` | STM32H743VIT6 | Cortex-M7 | 480 MHz | 240 MHz | 120 MHz | 120 MHz | 120 / 60 MHz | 2 MB | 1 MB (DTCM 128 KB + SRAM1 128 KB DMA) | 25 MHz (WeAct) |
+| `h743vit6` | STM32H743VIT6 | Cortex-M7 | 480 MHz | 240 MHz | 120 MHz | 120 MHz | 120 / 60 MHz | 2 MB | 1 MB (DTCM 128 KB + SRAM1 128 KB DMA) | 25 MHz (DevEBox, P0 config) |
 
 Per board:
 - `startup.c` — vector table from the CMSIS IRQn list, `Reset_Handler`, weak handlers.

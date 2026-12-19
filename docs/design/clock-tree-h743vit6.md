@@ -7,8 +7,12 @@ distribution), §8.7.2 (RCC_CR), §8.7.7 (RCC_CFGR), §8.7.8–§8.7.10
 §6.4.4 (VOS0 activation), §6.8.4 (PWR_CR3), §4.3.8 Table 17 (FLASH_ACR),
 §2.3.1 Table 7 (memory map), §2.1.6 (DMA1/DMA2 reach);
 DS12110 Rev 11 Table 112 (fCPU/fHCLK/fPCLK limits), Table 34 (HSE 4–48 MHz).
-Board assumption (ADR-0010): WeAct Studio STM32H7xx CoreBoard V1.2, 25 MHz HSE,
-LED PE3 active high, USB-C on PA11/PA12.
+Board (ADR-0010): DevEBox STM32H743VIT6 board (LQFP100), 25 MHz HSE on
+PH0/PH1 (P0 clock configuration; crystal not measured), LED PE3 active high
+(P0 blink user-confirmed), USB-C on PA11/PA12. P0 assumed a WeAct CoreBoard;
+the binary configuration is unchanged so P0 behavior is preserved. DevEBox
+board-level pin routing (including whether an on-board USB-UART bridge shares
+PA9/PA10) still needs schematic confirmation.
 Implementation: `boards/h743vit6/board.c`, `boards/h743vit6/board_config.h`.
 
 ## 1. Tree
@@ -96,7 +100,7 @@ unchanged, all reported clocks drop to 0 Hz, and SysTick stays off. `UNTESTED-HW
 
 | Peripheral | Pin | AF | Notes |
 |---|---|---|---|
-| USART1 TX / RX | PA9 / PA10 | AF7 | default |
+| USART1 TX / RX | PA9 / PA10 | AF7 | default LQFP100 pins; UART review keeps same pins as P0 (DevEBox routing to confirm) |
 | USART2 TX / RX | PA2 / PA3 | AF7 | default |
 | USART3 TX / RX | PB10 / PB11 | AF7 | default |
 | USART6 TX / RX | PC6 / PC7 | AF7 | default |
@@ -106,7 +110,7 @@ unchanged, all reported clocks drop to 0 Hz, and SysTick stays off. `UNTESTED-HW
 | I2C1 SCL / SDA | PB6 / PB7 | AF4 | open-drain + external pull-ups |
 | I2C2 SCL / SDA | PB10 / PB11 | AF4 | open-drain |
 | FDCAN1 RX / TX | PA11 / PA12 | AF9 | shares pins with USB-C |
-| LED | PE3 | GPIO out | active high (WeAct CoreBoard NPN) |
+| LED | PE3 | GPIO out | active high (ADR-0010, P0 blink user-confirmed) |
 
 SPI5 is not bonded on LQFP100 (only PF/PH/PJ/PK) → not configured. UART4/5/8,
 I2C3/4, SPI3/4/6 have no default pin table entry in `board_pinmux` in P0

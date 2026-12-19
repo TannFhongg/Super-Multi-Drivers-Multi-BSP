@@ -1,14 +1,15 @@
 /*
  * board_config.h — H743VIT6 (STM32H743VIT6, LQFP100, Cortex-M7) board constants.
  *
- * Board assumption (ADR-0010): the H743VIT6 target is the WeAct Studio
- * STM32H7xx CoreBoard (schematic V1.2): 25 MHz HSE crystal on PH0/PH1,
- * status LED on PE3 (driven high = LED on through an NPN transistor),
- * user key K1 on PC13, USB-C on PA11/PA12.
+ * Board assumption (ADR-0010): the H743VIT6 target is a DevEBox
+ * STM32H743VIT6 (LQFP100) board: 25 MHz HSE crystal on PH0/PH1 (P0 clock
+ * configuration, not measured), status LED on PE3 (driven high = LED on,
+ * P0 blink user-confirmed), user key K1 on PC13, USB-C on PA11/PA12.
  *
  * Sources: RM0433 Rev 9 §8 (RCC), §4.3.8 (FLASH_ACR wait states), §6.4/§6.8
  * (PWR VOS0), §2.3.1 (memory map); DS12110 Rev 11 (HSE 4-48 MHz, max bus
- * frequencies); WeAct STM32H7xx SchDoc V12 (crystal 25 MHz, LED PE3).
+ * frequencies); ADR-0010 (DevEBox board identity). DevEBox schematic pin
+ * routing (including USB-UART/PA9/PA10) is an open verification item.
  * Clock tree and pin choices: docs/design/clock-tree-h743vit6.md.
  */
 #ifndef BOARD_CONFIG_H
@@ -19,7 +20,7 @@
 #define BOARD_NAME "H743VIT6"
 #define BOARD_MCU "STM32H743VIT6"
 
-/* Crystal on PH0/PH1 (WeAct CoreBoard schematic X1 = 25 MHz). */
+/* Crystal on PH0/PH1 (25 MHz per ADR-0010 P0 configuration; not measured). */
 #define BOARD_HSE_HZ 25000000UL
 #define BOARD_HSE_BYPASS 0
 
@@ -48,7 +49,7 @@
 #define BOARD_FLASH_LATENCY 4U
 #define BOARD_FLASH_WRHIGHFREQ 2U
 
-/* Status LED: PE3, active high (WeAct CoreBoard NPN driver). */
+/* Status LED: PE3, active high (P0 blink user-confirmed on DevEBox). */
 #define BOARD_LED_GPIO_PORT 4U /* index: A=0, B=1, C=2, D=3, E=4 */
 #define BOARD_LED_PIN 3U
 #define BOARD_LED_ACTIVE_LOW 0

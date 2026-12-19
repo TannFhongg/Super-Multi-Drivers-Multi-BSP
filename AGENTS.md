@@ -142,5 +142,6 @@ boards/<b>/ ──► include/mdrv/board.h + src/port/common + CMSIS of that fam
 - ADR-0006: `mdrv_crit_lock/unlock`, `mdrv_tick_now_ms` hooks (boards provide
   strong definitions; host tests override in `tests/support/mdrv_test.c`).
 - ADR-0007: generated per-family `mdrv/caps.h` (no generic header).
-- ADR-0010: board identity assumptions (HSE crystals, LEDs, WeAct H743 board).
+- ADR-0010: board identity assumptions (HSE crystals, LEDs, DevEBox H743 board).
+- ADR-0012: firmware linking (whole-archive `mdrv` for strong IRQ handlers).
 - ADR-0011: H743 kernel clock selections.
