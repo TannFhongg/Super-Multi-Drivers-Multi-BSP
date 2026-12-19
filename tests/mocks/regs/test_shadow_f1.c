@@ -139,7 +139,15 @@ static void test_f1_dma_ifcr_en_delay_step_and_erratum(void) {
     MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1->ISR) & DMA_ISR_TCIF1_Msk);
     MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(0U, 3U));
     MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1->ISR) & DMA_ISR_TCIF1_Msk) != 0U);
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Channel1->CNDTR));
+    /* RM0008 §13.4.3: on F1, CCR.EN stays 1 after normal completion until SW clears it. */
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Channel1->CCR) & DMA_CCR_EN_Msk) != 0U);
+    MDRV_TEST_ASSERT_FALSE(mdrv_shadow_f1_dma_step(0U, 1U));
     MDRV_TEST_ASSERT_MEM_EQ(src, dst, sizeof(src));
+
+    /* RM0008 §13.4.4: CNDTR is read-only while EN=1. */
+    reg_write32(&DMA1_Channel1->CNDTR, 4U);
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Channel1->CNDTR));
 
     /* Clearing CGIF1 while EN=1 triggers ES096 §2.4.1 counter and clears flags */
     reg_write32(&DMA1->IFCR, DMA_IFCR_CGIF1_Msk);
@@ -161,18 +169,111 @@ static void test_f1_dma_ifcr_en_delay_step_and_erratum(void) {
     reg_write32(&DMA1_Channel4->CNDTR, (uint32_t)sizeof(tx_buf));
     reg_write32(&DMA1_Channel4->CCR, DMA_CCR_DIR_Msk | DMA_CCR_MINC_Msk | DMA_CCR_EN_Msk);
     MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(3U, sizeof(tx_buf)));
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Channel4->CNDTR));
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Channel4->CCR) & DMA_CCR_EN_Msk) != 0U);
 
     MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_bind_uart(4U, 0U));
     MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_bind_mem(4U, rx_buf, sizeof(rx_buf)));
     reg_write32(&DMA1_Channel5->CNDTR, (uint32_t)sizeof(rx_buf));
     reg_write32(&DMA1_Channel5->CCR, DMA_CCR_MINC_Msk | DMA_CCR_EN_Msk);
     MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(4U, sizeof(rx_buf)));
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Channel5->CNDTR));
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Channel5->CCR) & DMA_CCR_EN_Msk) != 0U);
     MDRV_TEST_ASSERT_MEM_EQ(tx_buf, rx_buf, sizeof(tx_buf));
 
     MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_inject_error(4U));
     MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1->ISR) & (1U << DMA_ISR_TEIF5_Pos)) != 0U);
     reg_write32(&DMA1->IFCR, (1U << DMA_ISR_TEIF5_Pos));
     MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1->ISR) & (1U << DMA_ISR_TEIF5_Pos));
+}
+
+static void test_f1_dma_programmed_cndtr_partial_rearm_and_circular(void) {
+    static const uint8_t src[8] = {1U, 2U, 3U, 4U, 0xE1U, 0xE2U, 0xE3U, 0xE4U};
+    static const uint8_t guard[4] = {0xEEU, 0xEEU, 0xEEU, 0xEEU};
+    uint8_t dst[8] = {0xEEU, 0xEEU, 0xEEU, 0xEEU, 0xEEU, 0xEEU, 0xEEU, 0xEEU};
+    uint8_t tx_buf[8] = {0x11U, 0x22U, 0x33U, 0x44U, 0x99U, 0x88U, 0x77U, 0x66U};
+    uint8_t tx_cap[8] = {0U};
+
+    mdrv_reg_shim_reset();
+    mdrv_shadow_f1_reset();
+    mdrv_shadow_f1_attach();
+    MDRV_TEST_ASSERT_TRUE(rcc_periph_enable(RCC_PERIPH_DMA1));
+    MDRV_TEST_ASSERT_TRUE(rcc_periph_enable(RCC_PERIPH_USART1));
+
+    /* 4 programmed bytes over an 8-byte bound buffer with split 1-byte steps */
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_bind_mem2mem(0U, src, dst, sizeof(dst)));
+    reg_write32(&DMA1_Channel1->CNDTR, 4U);
+    reg_write32(&DMA1_Channel1->CCR, DMA_CCR_MEM2MEM_Msk | DMA_CCR_MINC_Msk | DMA_CCR_EN_Msk);
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(0U, 1U));
+    MDRV_TEST_ASSERT_EQ_U32(3U, reg_read32(&DMA1_Channel1->CNDTR));
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1->ISR) & (DMA_ISR_HTIF1_Msk | DMA_ISR_TCIF1_Msk));
+    reg_write32(&DMA1_Channel1->CNDTR, 8U);
+    MDRV_TEST_ASSERT_EQ_U32(3U, reg_read32(&DMA1_Channel1->CNDTR));
+
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(0U, 1U));
+    MDRV_TEST_ASSERT_EQ_U32(2U, reg_read32(&DMA1_Channel1->CNDTR));
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1->ISR) & DMA_ISR_HTIF1_Msk) != 0U);
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1->ISR) & DMA_ISR_TCIF1_Msk);
+
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(0U, 1U));
+    MDRV_TEST_ASSERT_EQ_U32(1U, reg_read32(&DMA1_Channel1->CNDTR));
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(0U, 1U));
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Channel1->CNDTR));
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1->ISR) & DMA_ISR_TCIF1_Msk) != 0U);
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Channel1->CCR) & DMA_CCR_EN_Msk) != 0U);
+    MDRV_TEST_ASSERT_MEM_EQ(src, dst, 4U);
+    MDRV_TEST_ASSERT_MEM_EQ(guard, &dst[4], 4U);
+
+    /* Software must clear EN before reprogramming CNDTR to rearm with 3 bytes */
+    reg_clear_bits32(&DMA1_Channel1->CCR, DMA_CCR_EN_Msk);
+    reg_write32(&DMA1->IFCR, DMA_IFCR_CGIF1_Msk);
+    dst[0] = 0U;
+    dst[1] = 0U;
+    dst[2] = 0U;
+    dst[3] = 0xEEU;
+    reg_write32(&DMA1_Channel1->CNDTR, 3U);
+    reg_set_bits32(&DMA1_Channel1->CCR, DMA_CCR_EN_Msk);
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(0U, 2U));
+    MDRV_TEST_ASSERT_EQ_U32(1U, reg_read32(&DMA1_Channel1->CNDTR));
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1->ISR) & DMA_ISR_HTIF1_Msk) != 0U);
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(0U, 1U));
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&DMA1_Channel1->CNDTR));
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1->ISR) & DMA_ISR_TCIF1_Msk) != 0U);
+    MDRV_TEST_ASSERT_MEM_EQ(src, dst, 3U);
+    MDRV_TEST_ASSERT_EQ_U32(0xEEU, (uint32_t)dst[3]);
+
+    const uint32_t htif4 = 1U << DMA_ISR_HTIF4_Pos;
+    const uint32_t tcif4 = 1U << DMA_ISR_TCIF4_Pos;
+    const uint32_t cgif4 = DMA_IFCR_CGIF1_Msk << (3U * 4U);
+
+    /* Circular mode reloads programmed CNDTR=4 (not bound mem_len=8) */
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_bind_uart(3U, 0U));
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_bind_mem(3U, tx_buf, sizeof(tx_buf)));
+    reg_write32(&DMA1_Channel4->CNDTR, 4U);
+    reg_write32(&DMA1_Channel4->CCR,
+                DMA_CCR_DIR_Msk | DMA_CCR_MINC_Msk | DMA_CCR_CIRC_Msk | DMA_CCR_EN_Msk);
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(3U, 2U));
+    MDRV_TEST_ASSERT_EQ_U32(2U, reg_read32(&DMA1_Channel4->CNDTR));
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1->ISR) & htif4) != 0U);
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(3U, 2U));
+    MDRV_TEST_ASSERT_EQ_U32(4U, reg_read32(&DMA1_Channel4->CNDTR));
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1->ISR) & tcif4) != 0U);
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1_Channel4->CCR) & DMA_CCR_EN_Msk) != 0U);
+    reg_write32(&DMA1->IFCR, cgif4);
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(3U, 2U));
+    MDRV_TEST_ASSERT_EQ_U32(2U, reg_read32(&DMA1_Channel4->CNDTR));
+    MDRV_TEST_ASSERT_TRUE((reg_read32(&DMA1->ISR) & htif4) != 0U);
+    MDRV_TEST_ASSERT_EQ_SIZE(6U, mdrv_shadow_uart_tx_copy(mdrv_shadow_f1_uart_ctl(0U), tx_cap, 8U));
+    MDRV_TEST_ASSERT_MEM_EQ(tx_buf, tx_cap, 4U);
+    MDRV_TEST_ASSERT_MEM_EQ(tx_buf, &tx_cap[4], 2U);
+
+    /* Safety bound prevents reading past mem_len when CNDTR > mem_len */
+    reg_clear_bits32(&DMA1_Channel1->CCR, DMA_CCR_EN_Msk);
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_bind_mem2mem(0U, src, dst, 4U));
+    reg_write32(&DMA1_Channel1->CNDTR, 6U);
+    reg_set_bits32(&DMA1_Channel1->CCR, DMA_CCR_EN_Msk);
+    MDRV_TEST_ASSERT_TRUE(mdrv_shadow_f1_dma_step(0U, 6U));
+    MDRV_TEST_ASSERT_EQ_U32(2U, reg_read32(&DMA1_Channel1->CNDTR));
 }
 
 int main(void) {
@@ -182,6 +283,8 @@ int main(void) {
         {"f1_uart_sr_dr_sequence_tc_and_faults", test_f1_uart_sr_dr_sequence_tc_and_faults},
         {"f1_uart_loopback_and_tx_stall_timeout", test_f1_uart_loopback_and_tx_stall_timeout},
         {"f1_dma_ifcr_en_delay_step_and_erratum", test_f1_dma_ifcr_en_delay_step_and_erratum},
+        {"f1_dma_programmed_cndtr_partial_rearm_and_circular",
+         test_f1_dma_programmed_cndtr_partial_rearm_and_circular},
     };
     return mdrv_test_run_all(cases, sizeof(cases) / sizeof(cases[0]), "shadow_f1_c11");
 }

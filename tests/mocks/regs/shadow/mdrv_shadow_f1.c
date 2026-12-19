@@ -10,7 +10,10 @@ typedef struct {
     uint8_t *mem_buf;
     size_t mem_len;
     size_t pos;
+    uint32_t programmed_ndt;
+    uint32_t cndtr_state;
     uint32_t uart_idx;
+    bool en_active;
     bool has_mem;
     bool has_m2m;
     bool has_uart;
@@ -230,6 +233,7 @@ static uint32_t f1_read_hook(const volatile uint32_t *addr, uint32_t raw_val, vo
                 }
                 ctl->en_clear_pending = false;
                 g_mdrv_shadow_f1.dma1_ch[idx].CCR = raw_val & ~DMA_CCR_EN_Msk;
+                g_f1_meta.dma_bind[idx].en_active = false;
                 return g_mdrv_shadow_f1.dma1_ch[idx].CCR;
             }
         }
@@ -262,12 +266,45 @@ static void f1_write_hook(volatile uint32_t *addr, uint32_t new_val, void *ctx) 
         if (!mdrv_shadow_f1_dma1_clock_enabled()) {
             g_f1_meta.dma_ctl[idx].unclocked_access_count++;
         }
+        if (match_reg_addr(a, &g_mdrv_shadow_f1.dma1_ch[idx].CNDTR)) {
+            mdrv_shadow_dma_ctl_t *ctl = &g_f1_meta.dma_ctl[idx];
+            f1_dma_binding_t *b = &g_f1_meta.dma_bind[idx];
+            DMA_Channel_TypeDef *ch = &g_mdrv_shadow_f1.dma1_ch[idx];
+            if (b->en_active || ctl->en_clear_pending) {
+                /* RM0008 §13.4.4: DMA_CNDTRx is read-only while EN=1. */
+                ch->CNDTR = b->cndtr_state;
+            } else {
+                uint32_t masked = new_val & 0xFFFFU;
+                ch->CNDTR = masked;
+                b->cndtr_state = masked;
+                b->programmed_ndt = masked;
+                b->pos = 0U;
+            }
+            return;
+        }
         if (match_reg_addr(a, &g_mdrv_shadow_f1.dma1_ch[idx].CCR)) {
             mdrv_shadow_dma_ctl_t *ctl = &g_f1_meta.dma_ctl[idx];
-            if (((new_val & DMA_CCR_EN_Msk) == 0U) && (ctl->en_clear_delay_polls > 0U)) {
+            f1_dma_binding_t *b = &g_f1_meta.dma_bind[idx];
+            DMA_Channel_TypeDef *ch = &g_mdrv_shadow_f1.dma1_ch[idx];
+            if ((new_val & DMA_CCR_EN_Msk) != 0U) {
+                if (!b->en_active && (b->programmed_ndt == 0U)) {
+                    uint32_t ndt = ch->CNDTR & 0xFFFFU;
+                    b->programmed_ndt = ndt;
+                    b->cndtr_state = ndt;
+                    b->pos = 0U;
+                }
+                ctl->en_clear_pending = false;
+                ctl->en_clear_polls_left = 0U;
+                b->en_active = true;
+            } else if (ctl->en_clear_delay_polls > 0U) {
                 ctl->en_clear_pending = true;
                 ctl->en_clear_polls_left = ctl->en_clear_delay_polls;
-                g_mdrv_shadow_f1.dma1_ch[idx].CCR = new_val | DMA_CCR_EN_Msk;
+                ch->CCR = new_val | DMA_CCR_EN_Msk;
+                b->en_active = true;
+            } else {
+                ctl->en_clear_pending = false;
+                ctl->en_clear_polls_left = 0U;
+                b->en_active = false;
             }
         }
         return;
@@ -449,7 +486,13 @@ bool mdrv_shadow_f1_dma_step(uint32_t ch_idx, size_t max_bytes) {
     if (((ch->CCR & DMA_CCR_EN_Msk) == 0U) || (ch->CNDTR == 0U) || (max_bytes == 0U)) {
         return false;
     }
-    uint32_t initial = (uint32_t)b->mem_len;
+    if (b->programmed_ndt == 0U) {
+        b->programmed_ndt = ch->CNDTR & 0xFFFFU;
+        b->cndtr_state = b->programmed_ndt;
+    }
+    /* RM0008 §13.3.3 / §13.4.4: use programmed CNDTR for HT and circular reload;
+     * binding mem_len only bounds host RAM accesses. */
+    uint32_t initial = b->programmed_ndt;
     uint32_t half_point = initial / 2U;
     uint32_t shift = ch_idx * 4U;
     size_t moved = 0U;
@@ -459,6 +502,7 @@ bool mdrv_shadow_f1_dma_step(uint32_t ch_idx, size_t max_bytes) {
             break;
         }
         ch->CNDTR--;
+        b->cndtr_state = ch->CNDTR;
         moved++;
         if ((half_point > 0U) && (ch->CNDTR == half_point)) {
             g_f1_meta.dma_isr |= (DMA_ISR_GIF1_Msk | DMA_ISR_HTIF1_Msk) << shift;
@@ -467,8 +511,10 @@ bool mdrv_shadow_f1_dma_step(uint32_t ch_idx, size_t max_bytes) {
             g_f1_meta.dma_isr |= (DMA_ISR_GIF1_Msk | DMA_ISR_TCIF1_Msk) << shift;
             if ((ch->CCR & DMA_CCR_CIRC_Msk) != 0U) {
                 ch->CNDTR = initial;
+                b->cndtr_state = initial;
                 b->pos = 0U;
             }
+            /* RM0008 §13.4.3: on F1, CCR.EN is software-cleared and stays 1 at TC. */
         }
     }
     g_mdrv_shadow_f1.dma1.ISR = g_f1_meta.dma_isr;

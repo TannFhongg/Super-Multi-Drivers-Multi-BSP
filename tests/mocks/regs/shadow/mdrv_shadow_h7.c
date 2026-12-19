@@ -19,7 +19,10 @@ typedef struct {
     uint8_t *mem_buf;
     size_t mem_len;
     size_t pos;
+    uint32_t programmed_ndt;
+    uint32_t ndtr_state;
     uint32_t uart_idx;
+    bool en_active;
     bool has_mem;
     bool has_m2m;
     bool has_uart;
@@ -73,6 +76,10 @@ static void reset_dma_hw(uint32_t ctrl) {
         g_mdrv_shadow_h7.dma_stream[ctrl][s].FCR = 0x00000021U; /* RM0433 §15.5.10 reset value */
         g_h7_meta.dma_ctl[ctrl][s].en_clear_pending = false;
         g_h7_meta.dma_ctl[ctrl][s].en_clear_polls_left = 0U;
+        g_h7_meta.dma_bind[ctrl][s].programmed_ndt = 0U;
+        g_h7_meta.dma_bind[ctrl][s].ndtr_state = 0U;
+        g_h7_meta.dma_bind[ctrl][s].pos = 0U;
+        g_h7_meta.dma_bind[ctrl][s].en_active = false;
     }
 }
 
@@ -360,6 +367,7 @@ static uint32_t h7_read_hook(const volatile uint32_t *addr, uint32_t raw_val, vo
             }
             ctl->en_clear_pending = false;
             g_mdrv_shadow_h7.dma_stream[c][s].CR = raw_val & ~DMA_SxCR_EN_Msk;
+            g_h7_meta.dma_bind[c][s].en_active = false;
             return g_mdrv_shadow_h7.dma_stream[c][s].CR;
         }
         return raw_val;
@@ -410,14 +418,45 @@ static void h7_write_hook(volatile uint32_t *addr, uint32_t new_val, void *ctx) 
     }
     if (find_dma_stream(a, &c, &s)) {
         mdrv_shadow_dma_ctl_t *ctl = &g_h7_meta.dma_ctl[c][s];
+        h7_dma_binding_t *b = &g_h7_meta.dma_bind[c][s];
+        DMA_Stream_TypeDef *st = &g_mdrv_shadow_h7.dma_stream[c][s];
         if (!mdrv_shadow_h7_dma_clock_enabled(c)) {
             ctl->unclocked_access_count++;
         }
-        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma_stream[c][s].CR) &&
-            ((new_val & DMA_SxCR_EN_Msk) == 0U) && (ctl->en_clear_delay_polls > 0U)) {
-            ctl->en_clear_pending = true;
-            ctl->en_clear_polls_left = ctl->en_clear_delay_polls;
-            g_mdrv_shadow_h7.dma_stream[c][s].CR = new_val | DMA_SxCR_EN_Msk;
+        if (match_reg_addr(a, &st->NDTR)) {
+            if (b->en_active || ctl->en_clear_pending) {
+                /* RM0433 §15.5.6: DMA_SxNDTR is read-only while EN=1. */
+                st->NDTR = b->ndtr_state;
+            } else {
+                uint32_t masked = new_val & 0xFFFFU;
+                st->NDTR = masked;
+                b->ndtr_state = masked;
+                b->programmed_ndt = masked;
+                b->pos = 0U;
+            }
+            return;
+        }
+        if (match_reg_addr(a, &st->CR)) {
+            if ((new_val & DMA_SxCR_EN_Msk) != 0U) {
+                if (!b->en_active && (b->programmed_ndt == 0U)) {
+                    uint32_t ndt = st->NDTR & 0xFFFFU;
+                    b->programmed_ndt = ndt;
+                    b->ndtr_state = ndt;
+                    b->pos = 0U;
+                }
+                ctl->en_clear_pending = false;
+                ctl->en_clear_polls_left = 0U;
+                b->en_active = true;
+            } else if (ctl->en_clear_delay_polls > 0U) {
+                ctl->en_clear_pending = true;
+                ctl->en_clear_polls_left = ctl->en_clear_delay_polls;
+                st->CR = new_val | DMA_SxCR_EN_Msk;
+                b->en_active = true;
+            } else {
+                ctl->en_clear_pending = false;
+                ctl->en_clear_polls_left = 0U;
+                b->en_active = false;
+            }
         }
         return;
     }
@@ -660,11 +699,18 @@ bool mdrv_shadow_h7_dma_step(uint32_t ctrl_idx, uint32_t stream_idx, size_t max_
         return false;
     }
     DMA_Stream_TypeDef *st = &g_mdrv_shadow_h7.dma_stream[ctrl_idx][stream_idx];
+    mdrv_shadow_dma_ctl_t *ctl = &g_h7_meta.dma_ctl[ctrl_idx][stream_idx];
     h7_dma_binding_t *b = &g_h7_meta.dma_bind[ctrl_idx][stream_idx];
     if (((st->CR & DMA_SxCR_EN_Msk) == 0U) || (st->NDTR == 0U) || (max_bytes == 0U)) {
         return false;
     }
-    uint32_t initial = (uint32_t)b->mem_len;
+    if (b->programmed_ndt == 0U) {
+        b->programmed_ndt = st->NDTR & 0xFFFFU;
+        b->ndtr_state = b->programmed_ndt;
+    }
+    /* RM0433 §15.3.10 / §15.5.6: use programmed NDTR for HT and circular reload;
+     * binding mem_len only bounds host RAM accesses. */
+    uint32_t initial = b->programmed_ndt;
     uint32_t half_point = initial / 2U;
     size_t moved = 0U;
 
@@ -673,6 +719,7 @@ bool mdrv_shadow_h7_dma_step(uint32_t ctrl_idx, uint32_t stream_idx, size_t max_
             break;
         }
         st->NDTR--;
+        b->ndtr_state = st->NDTR;
         moved++;
         if ((half_point > 0U) && (st->NDTR == half_point)) {
             set_dma_flag(ctrl_idx, stream_idx, H7_STREAM_HTIF);
@@ -681,7 +728,14 @@ bool mdrv_shadow_h7_dma_step(uint32_t ctrl_idx, uint32_t stream_idx, size_t max_
             set_dma_flag(ctrl_idx, stream_idx, H7_STREAM_TCIF);
             if ((st->CR & DMA_SxCR_CIRC_Msk) != 0U) {
                 st->NDTR = initial;
+                b->ndtr_state = initial;
                 b->pos = 0U;
+            } else {
+                /* RM0433 §15.3.15 / §15.5.6: non-circular normal completion clears EN by HW. */
+                st->CR &= ~DMA_SxCR_EN_Msk;
+                ctl->en_clear_pending = false;
+                ctl->en_clear_polls_left = 0U;
+                b->en_active = false;
             }
         }
     }
