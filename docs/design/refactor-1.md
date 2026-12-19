@@ -117,8 +117,11 @@ When `agent/a2-p1` and `agent/a3-p1` have commits:
 
 - `check_complexity.py --backend auto`: 0 violations, 115 functions analyzed.
 - `check_layers.py` / `check_forbidden.py` / `check_suppressions.py`: 0 violations.
-- Six firmware presets build with `-DMDRV_WERROR=ON`; Release blink sizes match
-  P0 (BluePill 1932 B, BlackPill 2488 B, H743 3376 B) because P1 driver sources
-  are not yet present in this tree.
-- Host tests: 15/15 CTest pass (strict C11/C++17, `-Werror`).
-- `quality_gate.py --preset ci --json`: 37/37 steps passed (`exit_code=0`).
+- Six firmware presets build with `-DMDRV_WERROR=ON`; Release blink sizes:
+  BluePill 1932 B, BlackPill 2488 B, H743 3404 B (H743 includes +28 B from the
+  P1 UART4/5/8 pinmux table; `-lgcc` adds nothing when unused).
+- Host tests: 15/15 CTest pass (strict C11/C++17, `-Werror`); coverage preset
+  15/15 pass with `--coverage -O0 -g` on the 4 `mdrv_core` sources.
+- `quality_gate.py --preset ci --json`: 37/37 steps passed at `9359799`; build,
+  symbol, size, host and static checks re-run after `dfa7d85`/`dc16892` and
+  passed.
