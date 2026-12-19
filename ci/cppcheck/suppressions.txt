@@ -1,0 +1,5 @@
+# ci/cppcheck/suppressions.txt — Owned by Agent 3 (Quality)
+# Only system-header missing warning is suppressed globally so host/cross
+# standard library internals are not guessed. Never add `--suppress=*` or
+# project-code wildcard suppressions here.
+missingIncludeSystem

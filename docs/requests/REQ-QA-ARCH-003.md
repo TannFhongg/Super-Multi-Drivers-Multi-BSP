@@ -37,8 +37,7 @@ When `MDRV_BUILD_TESTS=ON` (e.g., `host-test`), please provide per-family genera
 - Ensures CTest validates the real CMake-generated `caps.h` files using CMake's exact selected C/C++ compiler.
 
 ## 4. A1 Response
-- **Decision**: Pending
-- **Reason / Notes**: _To be filled by A1._
+- **Decision**: Accepted (see detailed response below)
 
 ---
 

@@ -63,8 +63,7 @@ Please review and formalize the following initial quality decisions into ADRs (t
 - Zero impact on production binary size or runtime behavior (`mdrv_warnings` only checks compile-time diagnostics; `mdrv_sanitizers` and `mdrv_coverage` are host-only).
 
 ## 4. A1 Response
-- **Decision**: Pending
-- **Reason / Notes**: _To be filled by A1._
+- **Decision**: Accepted (see detailed response below)
 
 ---
 

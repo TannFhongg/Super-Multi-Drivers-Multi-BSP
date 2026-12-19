@@ -1,0 +1,67 @@
+# .github/workflows/release.yml — Tag Release Gate & Packaging (P4)
+# Owned by Agent 3 (Quality).
+name: release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release-metadata:
+    name: G6 Verify Tag Matches Version & Changelog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Check version.h and CHANGELOG.md match tag
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+          tag = os.environ["TAG_NAME"].lstrip("v")
+          ver_h = pathlib.Path("include/mdrv/version.h")
+          chg = pathlib.Path("CHANGELOG.md")
+          if not ver_h.is_file() or not chg.is_file():
+              print("error: include/mdrv/version.h and CHANGELOG.md required for release", file=sys.stderr)
+              sys.exit(1)
+          ver_txt = ver_h.read_text(encoding="utf-8")
+          chg_txt = chg.read_text(encoding="utf-8")
+          if tag not in chg_txt:
+              print(f"error: version {tag} missing in CHANGELOG.md", file=sys.stderr)
+              sys.exit(1)
+          parts = tag.split(".")
+          if len(parts) < 3 or not all(p.isdigit() for p in parts[:3]):
+              print(f"error: non-semver tag {tag}", file=sys.stderr)
+              sys.exit(1)
+          for macro, val in zip(("MDRV_VERSION_MAJOR", "MDRV_VERSION_MINOR", "MDRV_VERSION_PATCH"), parts):
+              if not re.search(rf"#\s*define\s+{macro}\s+{val}\b", ver_txt):
+                  print(f"error: {macro} != {val} in version.h", file=sys.stderr)
+                  sys.exit(1)
+          print(f"Release tag v{tag} matches version.h and CHANGELOG.md")
+          PY
+
+  publish-release:
+    name: G6 Package and Publish Release
+    needs: [verify-release-metadata]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Placeholder package reminder (completed in P4 after full gate)
+        run: |
+          set -euo pipefail
+          echo "Release packaging runs full 3-board release builds + SHA256SUMS in P4."
+          echo "See docs/quality/ci.md and 03_AGENT_QUALITY.md §6.1."

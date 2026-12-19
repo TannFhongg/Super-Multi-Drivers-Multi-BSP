@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "phase": "P0",
+  "commit": "uninitialized",
+  "boards": {
+    "bluepill": {
+      "flash_budget_bytes": 65536,
+      "ram_budget_bytes": 20480,
+      "builds": {}
+    },
+    "blackpill": {
+      "flash_budget_bytes": 524288,
+      "ram_budget_bytes": 131072,
+      "builds": {}
+    },
+    "h743": {
+      "flash_budget_bytes": 2097152,
+      "ram_budget_bytes": 1048576,
+      "builds": {}
+    }
+  }
+}

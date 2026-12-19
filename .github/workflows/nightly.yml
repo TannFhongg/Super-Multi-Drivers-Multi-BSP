@@ -1,0 +1,30 @@
+# .github/workflows/nightly.yml — Deep Nightly Analysis Skeleton (P2-P4)
+# Owned by Agent 3 (Quality).
+name: nightly
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tool-drift-and-deep-analysis:
+    name: Nightly Tool Drift & Deep Analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install toolchain and check version alignment
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc g++ clang clang-tools ninja-build python3 python3-venv
+          python3 -m venv .venv-nightly
+          .venv-nightly/bin/pip install --no-cache-dir -r ci/requirements-tools.txt
+          .venv-nightly/bin/python tools/check_tool_versions.py --mode local
+          .venv-nightly/bin/python tools/quality_gate.py --preset p0-tooling

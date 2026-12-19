@@ -4,7 +4,7 @@
 - **To**: A3 (Quality)
 - **Phase**: P0 Foundation (hooks) / P1 (fakes, models, vectors)
 - **Priority**: High for P1 unblocking
-- **Status**: Open — A3 answers `Status: Accepted | Rejected + reason` in this file
+- **Status**: Accepted (P0 §2 and §3 implemented on `agent/a3-p0`; §4–§6 deferred to P1)
 
 ---
 
@@ -117,3 +117,15 @@ the logic) so A3 can implement `tests/mocks/port/fake_dma_port.c` and
   `rcc_periph.h` compile against the shadow struct.
 - Reminder from the review: `mdrv_host_nvic_set_priority` receives the **unshifted**
   logical priority 0..15 (CMSIS shifts internally on target).
+
+---
+
+## 9. A3 Quality Response (before the fixes in section 8)
+
+- **Status**: Accepted
+- **Date**: 2026-12-18
+- **P0 Deliverables Completed on `agent/a3-p0`**:
+  1. **Recording Host NVIC & D-Cache Hooks (§2)**: Implemented `tests/mocks/regs/mdrv_host_hooks.h` and `tests/mocks/regs/mdrv_host_hooks.c` and linked `mdrv_host_hooks.c` into `mdrv_reg_shim` in `tests/CMakeLists.txt`. All nine `mdrv_host_nvic_*` and `mdrv_host_cache_*` symbols record per-operation counters, last overall/NVIC/cache call metadata (including `cache_addr` / `cache_len` ranges), and an ordered bounded call log (`MDRV_HOST_HOOKS_LOG_CAP = 128U`), with `mdrv_host_hooks_reset()` clearing all state between cases.
+  2. **Family Macro Helper (§3)**: Added `mdrv_add_port_test(target_name family ...)` in `tests/CMakeLists.txt` accepting `F1|F4|H7` (case-insensitive, `FATAL_ERROR` on invalid family), defining `MDRV_FAMILY_<FAM>=1` and `MDRV_HOST_TEST=1`, linking `mdrv_test_support` + `mdrv_reg_shim` + `mdrv_warnings` (and `mdrv_sanitizers`/`mdrv_coverage` when enabled), and attaching `${MDRV_PORT_COMMON_DIR}` when configured/present.
+  3. **Interoperability Note for A2 (`src/port/common/{reg,nvic,cache}.h`)**: Under strict C++17 linking against C libraries, `nvic.h` and `cache.h` currently declare `mdrv_host_*` without an `#ifdef __cplusplus extern "C" { #endif` block; adding `extern "C"` guards in `reg.h`, `nvic.h`, `cache.h`, and `rcc_periph.h` is recommended so C++ host tests can `#include` them directly without wrapping includes in `extern "C"`.
+- **P1 Scope Deferred**: §4 (shadow CMSIS register headers & status synthesis helpers), §5 (`fake_dma_port.c`, `fake_uart_port.c` once `dma_port.h`/`uart_port.h` land), and §6 (UART/DMA protocol & baud golden models/vectors) are queued for Phase P1.

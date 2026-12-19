@@ -1,0 +1,46 @@
+# Code Coverage Policy & Ratchet (`mdrv`)
+
+Owned by Agent 3 (Quality). Implements `03_AGENT_QUALITY.md` §5.4.
+
+## 1. Measurement Tooling
+
+- CMake target `mdrv_coverage` (`cmake/coverage.cmake`) compiles host tests with `--coverage -O0 -g`
+  and links `--coverage` (forbidden on cross-compiled ARM builds).
+- `gcovr` collects line and branch coverage (`--branches`):
+  ```bash
+  gcovr --root . build/host-test-coverage \
+    --exclude 'tests/.*' --exclude 'third_party/.*' --exclude 'examples/.*' \
+    --branches \
+    --json-summary-pretty --json-summary reports/coverage/summary.json \
+    --xml-pretty --xml reports/coverage/coverage.xml \
+    --html-details reports/coverage/index.html \
+    --print-summary
+  ```
+- For Clang host builds, pass `--gcov-executable "llvm-cov gcov"`.
+
+## 2. Scope & Phase Floors
+
+- **Mandatory portable scope**: `src/core/**` and `src/<periph>/**` (`i2c`, `spi`, `uart`, `dma`, `can`).
+- **Separate port tracking**: `src/port/**` is measured via host register shims and reported
+  separately (target ≥ 70% line by P4); port coverage is never used to inflate portable percentages.
+- **Excluded**: `tests/**`, `third_party/**`, `examples/**`, and generated files. Production code
+  exclusions require an Accepted ADR.
+
+| Phase | Portable Line Floor | Portable Branch Floor | Timing / Bitrate Math Branch Floor |
+|---|---:|---:|---:|
+| P0 | 0% (skeleton) | 0% | N/A |
+| P1 | >= 75.0% | tracked | 100.0% |
+| P2 | >= 85.0% | tracked | 100.0% |
+| P3 | >= 90.0% | >= 80.0% | 100.0% |
+| P4 | >= 90.0% | >= 80.0% | 100.0% |
+
+## 3. Baseline Ratchet (`ci/coverage-baseline.json`)
+
+- Enforced by `python tools/coverage_check.py --summary reports/coverage/summary.json`:
+  - Fails if portable coverage drops below the active phase floor.
+  - Fails if overall portable line/branch coverage or any module's line coverage drops by more
+    than `0.2` percentage points (`ratchet_max_drop_pct`) below `ci/coverage-baseline.json`.
+- Update the baseline intentionally on feature/test improvements via:
+  ```bash
+  python tools/update_coverage_baseline.py --summary reports/coverage/summary.json --phase P1 --commit <sha>
+  ```

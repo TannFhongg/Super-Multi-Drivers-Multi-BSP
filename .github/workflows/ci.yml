@@ -1,0 +1,446 @@
+# .github/workflows/ci.yml — Primary CI Gate Workflow for mdrv
+# Owned by Agent 3 (Quality).
+# All third-party GitHub Actions are pinned to full 40-character commit SHAs.
+# Zero continue-on-error or || true gate bypasses permitted.
+name: ci
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MDRV_WERROR: "ON"
+
+jobs:
+  format-and-hygiene:
+    name: G0 Format and Hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Load toolchain pins and install format/python tools
+        run: |
+          set -euo pipefail
+          set -a
+          . ./ci/toolchain-versions.env
+          set +a
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format python3 python3-venv
+          python3 -m venv .venv-ci
+          .venv-ci/bin/pip install --no-cache-dir -r ci/requirements-tools.txt
+
+      - name: Check diagnostic suppression format
+        run: |
+          set -euo pipefail
+          .venv-ci/bin/python tools/check_suppressions.py --json
+
+      - name: Check C/C++ clang-format
+        run: |
+          set -euo pipefail
+          mapfile -t c_files < <(git ls-files '*.c' '*.h' '*.cpp' '*.hpp' ':!:third_party/**')
+          if [ "${#c_files[@]}" -gt 0 ]; then
+            clang-format --dry-run --Werror "${c_files[@]}"
+          fi
+
+      - name: Check trailing whitespace and EOF newline
+        run: |
+          set -euo pipefail
+          .venv-ci/bin/python - <<'PY'
+          import pathlib, subprocess, sys
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          bad = []
+          for rel in files:
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  continue
+              raw = p.read_bytes()
+              if not raw:
+                  continue
+              if not raw.endswith(b"\n"):
+                  bad.append(f"{rel}: missing trailing newline")
+              if p.suffix.lower() not in {".md"}:
+                  for idx, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+                      if line.endswith((" ", "\t")):
+                          bad.append(f"{rel}:{idx}: trailing whitespace")
+          if bad:
+              print("\n".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print(f"Hygiene OK ({len(files)} tracked files)")
+          PY
+
+      - name: Validate PR title Conventional Commits
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -euo pipefail
+          .venv-ci/bin/python - <<'PY'
+          import os, re, sys
+          title = os.environ.get("PR_TITLE", "").strip()
+          pattern = r"^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+"
+          if not re.match(pattern, title):
+              print(f"Invalid Conventional Commits PR title: {title!r}", file=sys.stderr)
+              sys.exit(1)
+          print(f"PR title OK: {title}")
+          PY
+
+  python-tools:
+    name: G0/G4 Python Tooling Self-Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Python tools and shellcheck
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc g++ shellcheck python3 python3-venv
+          python3 -m venv .venv-ci
+          .venv-ci/bin/pip install --no-cache-dir -r ci/requirements-tools.txt
+
+      - name: Lint and type-check Python tools
+        run: |
+          set -euo pipefail
+          .venv-ci/bin/ruff check --config ci/ruff.toml tools tests/unit/tools
+          .venv-ci/bin/mypy --config-file ci/mypy.ini tools tests/unit/tools
+
+      - name: Run shellcheck on shell scripts
+        run: |
+          set -euo pipefail
+          shellcheck ci/run_ci.sh
+
+      - name: Run pytest unit tests for quality tools
+        run: |
+          set -euo pipefail
+          .venv-ci/bin/pytest tests/unit/tools -v --junitxml=build-reports/pytest-tools.xml
+
+      - name: Upload python-tools JUnit XML
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21eacc8fcf41894432877048f0e # v4.4.3
+        with:
+          name: python-tools-junit
+          path: build-reports/pytest-tools.xml
+          retention-days: 14
+
+  build-boards:
+    name: G1 Firmware Build (${{ matrix.board }}-${{ matrix.build_type }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [bluepill, blackpill, h743]
+        build_type: [debug, release]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install pinned Arm GNU Toolchain, CMake, Ninja
+        run: |
+          set -euo pipefail
+          set -a
+          . ./ci/toolchain-versions.env
+          set +a
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl xz-utils ninja-build python3
+          curl -fsSLO "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz"
+          echo "${CMAKE_SHA256}  cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" | sha256sum -c -
+          sudo tar -xzf "cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" -C /opt
+          sudo ln -sf "/opt/cmake-${CMAKE_VERSION}-linux-x86_64/bin/cmake" /usr/local/bin/cmake
+          base_url="https://developer.arm.com/-/media/Files/downloads/gnu/${ARM_GCC_RELEASE}/binrel"
+          tarball="arm-gnu-toolchain-${ARM_GCC_RELEASE}-x86_64-arm-none-eabi.tar.xz"
+          curl -fsSLO "${base_url}/${tarball}"
+          curl -fsSLO "${base_url}/${tarball}.sha256asc"
+          grep -E "^[0-9a-f]{64}[[:space:]]+${tarball}$" "${tarball}.sha256asc" | sha256sum -c -
+          sudo tar -xJf "${tarball}" -C /opt
+          sudo ln -sf "/opt/arm-gnu-toolchain-${ARM_GCC_RELEASE}-x86_64-arm-none-eabi/bin/"arm-none-eabi-* /usr/local/bin/
+          rm -f "cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" "${tarball}" "${tarball}.sha256asc"
+
+      - name: Configure and build firmware preset
+        run: |
+          set -euo pipefail
+          preset="${{ matrix.board }}-${{ matrix.build_type }}"
+          cmake --preset "${preset}" | tee "configure-${preset}.log"
+          if [ "${{ matrix.board }}" = "blackpill" ]; then
+            grep -qi "CAN" "configure-${preset}.log"
+          fi
+          cmake --build --preset "${preset}"
+
+      - name: Audit symbols and generate size/stack report
+        run: |
+          set -euo pipefail
+          preset="${{ matrix.board }}-${{ matrix.build_type }}"
+          bdir="build/${preset}"
+          fam="f1"
+          if [ "${{ matrix.board }}" = "blackpill" ]; then fam="f4"; fi
+          if [ "${{ matrix.board }}" = "h743" ]; then fam="h7"; fi
+          mapfile -t bins < <(find "${bdir}" -type f \( -name '*.a' -o -name '*.elf' \) | sort)
+          if [ "${#bins[@]}" -eq 0 ]; then
+            echo "error: no .a or .elf artifacts built in ${bdir}" >&2
+            exit 1
+          fi
+          python3 tools/check_symbols.py --nm arm-none-eabi-nm --family "${fam}" --allow-startup-exit "${bins[@]}"
+          mkdir -p "reports/${preset}"
+          python3 tools/size_report.py --build-dir "${bdir}" --board "${{ matrix.board }}" --build-type "${{ matrix.build_type }}" --out-json "reports/${preset}/size.json" --out-md "reports/${preset}/size.md"
+
+      - name: Upload firmware and size artifacts
+        uses: actions/upload-artifact@b4b15b8c7c6ac21eacc8fcf41894432877048f0e # v4.4.3
+        with:
+          name: firmware-${{ matrix.board }}-${{ matrix.build_type }}
+          path: |
+            build/${{ matrix.board }}-${{ matrix.build_type }}/**/*.elf
+            build/${{ matrix.board }}-${{ matrix.build_type }}/**/*.bin
+            build/${{ matrix.board }}-${{ matrix.build_type }}/**/*.hex
+            build/${{ matrix.board }}-${{ matrix.build_type }}/**/*.map
+            build/${{ matrix.board }}-${{ matrix.build_type }}/**/*.su
+            build/${{ matrix.board }}-${{ matrix.build_type }}/compile_commands.json
+            reports/${{ matrix.board }}-${{ matrix.build_type }}/*
+          retention-days: 14
+
+  host-tests:
+    name: G1/G4 Host Tests (${{ matrix.compiler }} / ${{ matrix.variant }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+            variant: debug
+            preset: host-test
+            extra_flags: ""
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+            variant: debug
+            preset: host-test
+            extra_flags: ""
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+            variant: asan-ubsan
+            preset: host-test-asan
+            extra_flags: "-DMDRV_ENABLE_SANITIZERS=ON"
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+            variant: coverage
+            preset: host-test-coverage
+            extra_flags: "-DMDRV_ENABLE_COVERAGE=ON"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install host compilers and gcovr
+        run: |
+          set -euo pipefail
+          set -a
+          . ./ci/toolchain-versions.env
+          set +a
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc g++ clang ninja-build curl python3 python3-venv
+          curl -fsSLO "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz"
+          echo "${CMAKE_SHA256}  cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" | sha256sum -c -
+          sudo tar -xzf "cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" -C /opt
+          sudo ln -sf "/opt/cmake-${CMAKE_VERSION}-linux-x86_64/bin/cmake" /usr/local/bin/cmake
+          sudo ln -sf "/opt/cmake-${CMAKE_VERSION}-linux-x86_64/bin/ctest" /usr/local/bin/ctest
+          rm -f "cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz"
+          python3 -m venv .venv-ci
+          .venv-ci/bin/pip install --no-cache-dir -r ci/requirements-tools.txt
+
+      - name: Configure, build, and run CTest
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+          ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1"
+          UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+        run: |
+          set -euo pipefail
+          bdir="build/host-${{ matrix.compiler }}-${{ matrix.variant }}"
+          cmake -S . -B "${bdir}" -G Ninja -DMDRV_BUILD_TESTS=ON -DMDRV_WERROR=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON ${{ matrix.extra_flags }}
+          cmake --build "${bdir}"
+          mkdir -p reports/host
+          ctest --test-dir "${bdir}" --output-on-failure --no-tests=error --output-junit "reports/host/junit-${{ matrix.compiler }}-${{ matrix.variant }}.xml"
+
+      - name: Collect and gate coverage
+        if: matrix.variant == 'coverage'
+        run: |
+          set -euo pipefail
+          bdir="build/host-${{ matrix.compiler }}-${{ matrix.variant }}"
+          mkdir -p reports/coverage
+          .venv-ci/bin/gcovr --root . "${bdir}" \
+            --exclude 'tests/.*' --exclude 'third_party/.*' --exclude 'examples/.*' \
+            --branches \
+            --json-summary-pretty --json-summary reports/coverage/summary.json \
+            --xml-pretty --xml reports/coverage/coverage.xml \
+            --html-details reports/coverage/index.html \
+            --print-summary
+          .venv-ci/bin/python tools/coverage_check.py --summary reports/coverage/summary.json
+
+      - name: Upload host test and coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21eacc8fcf41894432877048f0e # v4.4.3
+        with:
+          name: host-${{ matrix.compiler }}-${{ matrix.variant }}
+          path: |
+            reports/host/*
+            reports/coverage/*
+            build/host-${{ matrix.compiler }}-${{ matrix.variant }}/compile_commands.json
+          retention-days: 14
+
+  static-analysis:
+    name: G2/G3 Static Analysis and Header Gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install static analysis suite
+        run: |
+          set -euo pipefail
+          set -a
+          . ./ci/toolchain-versions.env
+          set +a
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc g++ clang clang-tidy cppcheck ninja-build curl python3 python3-venv
+          curl -fsSLO "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz"
+          echo "${CMAKE_SHA256}  cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" | sha256sum -c -
+          sudo tar -xzf "cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz" -C /opt
+          sudo ln -sf "/opt/cmake-${CMAKE_VERSION}-linux-x86_64/bin/cmake" /usr/local/bin/cmake
+          rm -f "cmake-${CMAKE_VERSION}-linux-x86_64.tar.gz"
+          python3 -m venv .venv-ci
+          .venv-ci/bin/pip install --no-cache-dir -r ci/requirements-tools.txt
+
+      - name: Run Python architectural, forbidden, suppression, and complexity gates
+        run: |
+          set -euo pipefail
+          .venv-ci/bin/python tools/check_layers.py
+          .venv-ci/bin/python tools/check_forbidden.py
+          .venv-ci/bin/python tools/check_suppressions.py
+          .venv-ci/bin/python tools/check_complexity.py --backend lizard --markdown
+
+      - name: Generate host compile DB and run configured header, negative-compile, analyzed-files, clang-tidy, cppcheck, and -fanalyzer
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/static-host -G Ninja -DMDRV_BUILD_TESTS=ON -DMDRV_WERROR=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build build/static-host
+          ctest --test-dir build/static-host --output-on-failure --no-tests=error -R '^static_(negative_compile|public_headers_(f1|f4|h7))$'
+          .venv-ci/bin/python tools/check_analyzed_files.py --compile-db build/static-host/compile_commands.json
+          mkdir -p reports/static
+          .venv-ci/bin/python tools/run_clang_tidy.py --compile-db build/static-host/compile_commands.json --warnings-as-errors --export-fixes-dir reports/static/clang-tidy-fixes
+          cppcheck --std=c11 --enable=warning,style,performance,portability --inconclusive --inline-suppr --error-exitcode=1 --suppressions-list=ci/cppcheck/suppressions.txt -i third_party --xml --xml-version=2 include src boards 2> reports/static/cppcheck.xml
+          cmake -S . -B build/fanalyzer -G Ninja -DMDRV_WERROR=ON -DCMAKE_C_FLAGS="-fanalyzer -Werror"
+          cmake --build build/fanalyzer
+
+      - name: Upload static analysis artifacts
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21eacc8fcf41894432877048f0e # v4.4.3
+        with:
+          name: static-analysis-reports
+          path: reports/static/*
+          retention-days: 14
+
+  size-and-stack:
+    name: G3 Size and Stack Summary
+    needs: [build-boards]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Download board build reports
+        uses: actions/download-artifact@fa0a91b85d4f404e444e07e00212031a9d41a88a # v4.1.8
+        with:
+          pattern: firmware-*
+          path: downloaded-firmware
+
+      - name: Publish combined size summary
+        run: |
+          set -euo pipefail
+          find downloaded-firmware -name 'size.md' | sort | while read -r md; do
+            cat "${md}" >> "${GITHUB_STEP_SUMMARY}"
+            echo "" >> "${GITHUB_STEP_SUMMARY}"
+          done
+
+  docs:
+    name: G5 Documentation and Link Check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install Doxygen and check markdown links
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen python3
+          python3 tools/check_docs_links.py
+          if [ -d include/mdrv ]; then
+            mkdir -p build/docs
+            doxygen docs/quality/Doxyfile
+          else
+            echo "error: include/mdrv missing for Doxygen build" >&2
+            exit 1
+          fi
+
+  ci-required:
+    name: CI Required Gate
+    needs:
+      - format-and-hygiene
+      - python-tools
+      - build-boards
+      - host-tests
+      - static-analysis
+      - size-and-stack
+      - docs
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify every mandatory gate succeeded
+        env:
+          RES_G0: ${{ needs.format-and-hygiene.result }}
+          RES_PY: ${{ needs.python-tools.result }}
+          RES_BOARDS: ${{ needs.build-boards.result }}
+          RES_HOST: ${{ needs.host-tests.result }}
+          RES_STATIC: ${{ needs.static-analysis.result }}
+          RES_SIZE: ${{ needs.size-and-stack.result }}
+          RES_DOCS: ${{ needs.docs.result }}
+        run: |
+          set -euo pipefail
+          for pair in \
+            "format-and-hygiene:${RES_G0}" \
+            "python-tools:${RES_PY}" \
+            "build-boards:${RES_BOARDS}" \
+            "host-tests:${RES_HOST}" \
+            "static-analysis:${RES_STATIC}" \
+            "size-and-stack:${RES_SIZE}" \
+            "docs:${RES_DOCS}"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            echo "${job}=${res}"
+            if [ "${res}" != "success" ]; then
+              echo "error: mandatory gate '${job}' did not succeed (result=${res})" >&2
+              exit 1
+            fi
+          done
+          echo "All mandatory CI gates succeeded."

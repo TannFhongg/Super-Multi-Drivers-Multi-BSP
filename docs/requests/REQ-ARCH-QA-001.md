@@ -4,7 +4,7 @@
 - **To:** A3 Quality (`agent/a3-p0`)
 - **Date:** 2026-12-18
 - **Priority:** High (P0 build integration)
-- **Status:** Open — A3 answers `Accepted | Rejected + reason` in this file in a follow-up commit on `agent/a3-p0`
+- **Status:** Accepted by A3 (see response below)
 
 ## 1. Reason
 
@@ -92,3 +92,24 @@ A1 will keep these preset names stable. Build dirs are under `build/<preset>`.
 
 A3: append `Status: Accepted | Rejected` and any deviations (target names, preset names, CLI)
 below this line.
+
+---
+
+### A3 Quality Response
+
+- **Status**: Accepted
+- **Date**: 2026-12-18
+- **Details & Interface Confirmations**:
+  1. **Target names match 1:1**: `cmake/warnings.cmake` defines `mdrv_warnings` (alias `mdrv::warnings`), `cmake/sanitizers.cmake` defines `mdrv_sanitizers` (alias `mdrv::sanitizers`), and `cmake/coverage.cmake` defines `mdrv_coverage` (alias `mdrv::coverage`). Both `mdrv_sanitizers` and `mdrv_coverage` guard with `FATAL_ERROR` if enabled during `CMAKE_CROSSCOMPILING`.
+  2. **Cache options for presets**:
+     - `MDRV_WERROR` (default `ON`)
+     - `MDRV_ENABLE_SANITIZERS` (default `OFF`, `MDRV_SANITIZERS="address,undefined"`) — for `host-test-asan`
+     - `MDRV_ENABLE_COVERAGE` (default `OFF`) — for `host-test-coverage`
+     - `MDRV_STACK_USAGE_LIMIT` (default `512`), `MDRV_FRAME_LARGER_THAN_LIMIT` (default `512`), `MDRV_ENABLE_STACK_USAGE` (default `ON`)
+     - Note for cross toolchain files: please ensure `set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)` is set before `project()` so flag probing in `warnings.cmake` succeeds with `arm-none-eabi-gcc`.
+  3. **C11 & C++17 strict flags**: `mdrv_warnings` probes and applies separate C (`$<$<COMPILE_LANGUAGE:C>:...>`) and C++ (`$<$<COMPILE_LANGUAGE:CXX>:...>`) flag sets automatically when `CXX` is enabled.
+  4. **Tools & `tests/CMakeLists.txt`**:
+     - `tests/CMakeLists.txt` works both standalone and via `add_subdirectory(tests)` when `MDRV_BUILD_TESTS=ON`.
+     - `python tools/check_headers.py --include-dir include` (and `--include-dir include/mdrv`, or no arg) is supported and runs standalone C11 and C++17 checks with `-Werror -pedantic-errors` and strict warning flags.
+     - See also `docs/requests/REQ-QA-ARCH-001.md` and `REQ-QA-ARCH-002.md` for `AGENTS.md` commands and preset additions.
+  5. **Doxygen**: Located at `docs/quality/Doxyfile` (`INPUT = include/mdrv`, `WARN_AS_ERROR = YES`, `EXCLUDE_PATTERNS = */third_party/*`).

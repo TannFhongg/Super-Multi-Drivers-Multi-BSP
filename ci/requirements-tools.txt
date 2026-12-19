@@ -1,0 +1,10 @@
+# ci/requirements-tools.txt — Pinned Python Quality Tools
+# Owned by Agent 3 (Quality). Keep synchronized with ci/toolchain-versions.env.
+# Note: core runtime gate scripts under tools/*.py depend ONLY on Python >= 3.11 stdlib.
+pytest==9.0.3
+pytest-cov==7.1.0
+ruff==0.16.9
+mypy==2.3.1
+lizard==1.17.13
+gcovr==8.3
+pre-commit==4.2.0
