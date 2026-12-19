@@ -152,9 +152,10 @@ void SysTick_Handler(void) {
 
 /* ---------------- helpers ---------------- */
 
-static bool spin_until_bits_set(const volatile uint32_t *reg, uint32_t mask, uint32_t limit) {
+static bool spin_until_masked_eq(const volatile uint32_t *reg, uint32_t mask, uint32_t expected,
+                                 uint32_t limit) {
     for (uint32_t i = 0U; i < limit; i++) {
-        if ((reg_read32(reg) & mask) == mask) {
+        if ((reg_read32(reg) & mask) == expected) {
             return true;
         }
     }
@@ -187,13 +188,27 @@ static void blackpill_clock_set(uint32_t hz) {
     SystemCoreClock = hz;
 }
 
-static void blackpill_clock_fallback(void) {
-    /* HSI 16 MHz, all prescalers /1, 0 WS (RM0383 §3.4.1 reset state). */
+static bool blackpill_clock_fallback(void) {
+    /* Confirm HSI ready and SWS == HSI BEFORE changing prescalers or lowering
+     * flash latency (RM0383 §6.3.1, §6.3.3, §3.4.1). */
+    reg_set_bits32(&RCC->CR, RCC_CR_HSION);
+    if (!spin_until_masked_eq(&RCC->CR, RCC_CR_HSIRDY, RCC_CR_HSIRDY, BOARD_HSE_SPIN_LIMIT)) {
+        blackpill_clock_set(0UL);
+        return false;
+    }
     reg_rmw32(&RCC->CFGR, RCC_CFGR_SW_Msk, RCC_CFGR_SW_HSI);
+    if (!spin_until_masked_eq(&RCC->CFGR, RCC_CFGR_SWS_Msk, RCC_CFGR_SWS_HSI,
+                              BOARD_PLL_SPIN_LIMIT)) {
+        blackpill_clock_set(0UL);
+        return false;
+    }
     reg_rmw32(&RCC->CFGR, RCC_CFGR_HPRE_Msk | RCC_CFGR_PPRE1_Msk | RCC_CFGR_PPRE2_Msk,
-              RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE2_DIV1);
+              RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE1_DIV1 | RCC_CFGR_PPRE2_DIV1);
     reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk, 0U);
+    (void)reg_read32(&FLASH->ACR);
+    reg_clear_bits32(&RCC->CR, RCC_CR_PLLON | RCC_CR_HSEON);
     blackpill_clock_set(16000000UL);
+    return true;
 }
 
 static bool blackpill_vos_hse_start(void) {
@@ -201,12 +216,12 @@ static bool blackpill_vos_hse_start(void) {
     (void)rcc_periph_enable(RCC_PERIPH_SYSCFG);
     reg_set_bits32(&RCC->APB1ENR, RCC_APB1ENR_PWREN);
     reg_rmw32(&PWR->CR, PWR_CR_VOS_Msk, PWR_CR_VOS_0 | PWR_CR_VOS_1);
-    if (!spin_until_bits_set(&PWR->CSR, PWR_CSR_VOSRDY, BOARD_HSE_SPIN_LIMIT)) {
+    if (!spin_until_masked_eq(&PWR->CSR, PWR_CSR_VOSRDY, PWR_CSR_VOSRDY, BOARD_HSE_SPIN_LIMIT)) {
         return false;
     }
     /* Start HSE and wait HSERDY (RM0383 §6.3.1 RCC_CR). */
     reg_set_bits32(&RCC->CR, RCC_CR_HSEON);
-    if (spin_until_bits_set(&RCC->CR, RCC_CR_HSERDY, BOARD_HSE_SPIN_LIMIT)) {
+    if (spin_until_masked_eq(&RCC->CR, RCC_CR_HSERDY, RCC_CR_HSERDY, BOARD_HSE_SPIN_LIMIT)) {
         return true;
     }
     reg_clear_bits32(&RCC->CR, RCC_CR_HSEON);
@@ -223,20 +238,25 @@ static bool blackpill_pll_start(void) {
               RCC_PLLCFGR_PLLM_Msk | RCC_PLLCFGR_PLLN_Msk | RCC_PLLCFGR_PLLP_Msk |
                   RCC_PLLCFGR_PLLSRC_Msk | RCC_PLLCFGR_PLLQ_Msk,
               pllcfgr);
-    /* Prescalers: HPRE=/1, PPRE1=/2, PPRE2=/1 (RM0383 §6.3.3 CFGR). */
+    reg_set_bits32(&RCC->CR, RCC_CR_PLLON);
+    if (!spin_until_masked_eq(&RCC->CR, RCC_CR_PLLRDY, RCC_CR_PLLRDY, BOARD_PLL_SPIN_LIMIT)) {
+        reg_clear_bits32(&RCC->CR, RCC_CR_PLLON);
+        return false;
+    }
+    /* Prescalers after PLLRDY and before SW=PLL: HPRE=/1, PPRE1=/2, PPRE2=/1 (RM0383 §6.3.3). */
     reg_rmw32(&RCC->CFGR, RCC_CFGR_HPRE_Msk | RCC_CFGR_PPRE1_Msk | RCC_CFGR_PPRE2_Msk,
               RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE1_DIV2 | RCC_CFGR_PPRE2_DIV1);
-    reg_set_bits32(&RCC->CR, RCC_CR_PLLON);
-    if (spin_until_bits_set(&RCC->CR, RCC_CR_PLLRDY, BOARD_PLL_SPIN_LIMIT)) {
-        return true;
-    }
-    reg_clear_bits32(&RCC->CR, RCC_CR_PLLON);
-    return false;
+    return true;
 }
 
 static bool blackpill_clock_init(void) {
+    bool on_hsi = (reg_read32(&RCC->CFGR) & RCC_CFGR_SWS_Msk) == RCC_CFGR_SWS_HSI;
+    bool pll_on = (reg_read32(&RCC->CR) & RCC_CR_PLLON) != 0U;
+    if ((!on_hsi || pll_on) && !blackpill_clock_fallback()) {
+        return false;
+    }
     if (!blackpill_vos_hse_start()) {
-        blackpill_clock_fallback();
+        (void)blackpill_clock_fallback();
         return false;
     }
     /* Flash latency 3 WS + ART caches before raising SYSCLK (RM0383 §3.4.1). */
@@ -245,15 +265,14 @@ static bool blackpill_clock_init(void) {
     (void)reg_read32(&FLASH->ACR);
 
     if (!blackpill_pll_start()) {
-        blackpill_clock_fallback();
+        (void)blackpill_clock_fallback();
         return false;
     }
-    /* Switch SYSCLK to PLL and wait SWS == PLL. */
+    /* Switch SYSCLK to PLL and confirm SWS == PLL. */
     reg_rmw32(&RCC->CFGR, RCC_CFGR_SW_Msk, RCC_CFGR_SW_PLL);
-    bool ok = spin_until_bits_set(&RCC->CFGR, RCC_CFGR_SWS_Msk, BOARD_PLL_SPIN_LIMIT) &&
-              ((reg_read32(&RCC->CFGR) & RCC_CFGR_SWS_Msk) == RCC_CFGR_SWS_PLL);
-    if (!ok) {
-        blackpill_clock_fallback();
+    if (!spin_until_masked_eq(&RCC->CFGR, RCC_CFGR_SWS_Msk, RCC_CFGR_SWS_PLL,
+                              BOARD_PLL_SPIN_LIMIT)) {
+        (void)blackpill_clock_fallback();
         return false;
     }
     g_clk_hz[CLK_HCLK] = BOARD_HCLK_HZ;
@@ -281,7 +300,11 @@ void board_init(void) {
     (void)blackpill_clock_init();
 
     NVIC_SetPriority(SysTick_IRQn, 15U);
-    systick_init(g_clk_hz[CLK_HCLK]);
+    if (g_clk_hz[CLK_HCLK] >= 1000UL) {
+        systick_init(g_clk_hz[CLK_HCLK]);
+    } else {
+        SysTick->CTRL = 0UL;
+    }
 
     /* Status LED PC13: output push-pull, low speed (RM0383 §8.4 GPIOx_MODER). */
     (void)rcc_periph_enable(RCC_PERIPH_GPIOC);

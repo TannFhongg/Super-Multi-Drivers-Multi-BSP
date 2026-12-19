@@ -18,8 +18,9 @@
  *     USART1/6 = rcc_pclk2 (120 MHz); USART2/3, UART4/5/7/8 = rcc_pclk1 (120 MHz);
  *     FDCAN1/2 = pll1_q_ck (120 MHz, FDCANSEL=01).
  *   SysTick: CPU clock (rcc_c_ck) 480 MHz / 1000 = 480000 cycles per 1 ms tick.
- * If the HSE or PLL1 fails to lock, the board stays on HSI 64 MHz (HSIDIV=/1)
- * with all prescalers /1 and reports 64 MHz from board_clock_hz().
+ * If the HSE or PLL1 fails to lock, the board falls back to HSI 64 MHz
+ * (HSIDIV=/1) with all prescalers /1 and reports 64 MHz on CPU/AHB/APB clocks,
+ * while PLL1_Q-derived kernel clocks (SPI1-3, FDCAN1/2) report 0 Hz.
  *
  * Pin/AF choices: docs/design/clock-tree-h743vit6.md.
  * Hardware status: UNTESTED-HW (no board was run in P0).
@@ -185,9 +186,10 @@ void SysTick_Handler(void) {
 
 /* ---------------- helpers ---------------- */
 
-static bool spin_until_bits_set(const volatile uint32_t *reg, uint32_t mask, uint32_t limit) {
+static bool spin_until_masked_eq(const volatile uint32_t *reg, uint32_t mask, uint32_t expected,
+                                 uint32_t limit) {
     for (uint32_t i = 0U; i < limit; i++) {
-        if ((reg_read32(reg) & mask) == mask) {
+        if ((reg_read32(reg) & mask) == expected) {
             return true;
         }
     }
@@ -234,32 +236,58 @@ static void h7_clock_set(uint32_t cpu_hz, uint32_t hclk_hz, uint32_t pll1_q_hz) 
     SystemCoreClock = cpu_hz;
 }
 
-static void h7_clock_fallback(void) {
-    /* HSI 64 MHz (HSIDIV=/1), all prescalers /1, flash latency 4 WS. */
+static bool h7_hsi_ready(void) {
+    reg_set_bits32(&RCC->CR, RCC_CR_HSION);
+    if ((reg_read32(&RCC->CR) & RCC_CR_HSIDIV_Msk) != RCC_CR_HSIDIV_1) {
+        reg_rmw32(&RCC->CR, RCC_CR_HSIDIV_Msk, RCC_CR_HSIDIV_1);
+        return spin_until_masked_eq(&RCC->CR, RCC_CR_HSIRDY | RCC_CR_HSIDIVF,
+                                    RCC_CR_HSIRDY | RCC_CR_HSIDIVF, BOARD_HSE_SPIN_LIMIT);
+    }
+    return spin_until_masked_eq(&RCC->CR, RCC_CR_HSIRDY, RCC_CR_HSIRDY, BOARD_HSE_SPIN_LIMIT);
+}
+
+static bool h7_clock_fallback(void) {
+    /* Confirm HSI ready and SWS == HSI BEFORE changing prescalers or lowering
+     * flash latency (RM0433 §8.7.2, §8.7.7, §4.3.8). */
+    if (!h7_hsi_ready()) {
+        h7_clock_set(0UL, 0UL, 0UL);
+        return false;
+    }
     reg_rmw32(&RCC->CFGR, RCC_CFGR_SW_Msk, RCC_CFGR_SW_HSI);
+    if (!spin_until_masked_eq(&RCC->CFGR, RCC_CFGR_SWS_Msk, RCC_CFGR_SWS_HSI,
+                              BOARD_PLL_SPIN_LIMIT)) {
+        h7_clock_set(0UL, 0UL, 0UL);
+        return false;
+    }
     reg_rmw32(&RCC->D1CFGR, RCC_D1CFGR_D1CPRE_Msk | RCC_D1CFGR_HPRE_Msk | RCC_D1CFGR_D1PPRE_Msk,
-              RCC_D1CFGR_D1CPRE_DIV1);
-    reg_rmw32(&RCC->D2CFGR, RCC_D2CFGR_D2PPRE1_Msk | RCC_D2CFGR_D2PPRE2_Msk, 0UL);
-    reg_rmw32(&RCC->D3CFGR, RCC_D3CFGR_D3PPRE_Msk, 0UL);
+              RCC_D1CFGR_D1CPRE_DIV1 | RCC_D1CFGR_HPRE_DIV1 | RCC_D1CFGR_D1PPRE_DIV1);
+    reg_rmw32(&RCC->D2CFGR, RCC_D2CFGR_D2PPRE1_Msk | RCC_D2CFGR_D2PPRE2_Msk,
+              RCC_D2CFGR_D2PPRE1_DIV1 | RCC_D2CFGR_D2PPRE2_DIV1);
+    reg_rmw32(&RCC->D3CFGR, RCC_D3CFGR_D3PPRE_Msk, RCC_D3CFGR_D3PPRE_DIV1);
     reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk | FLASH_ACR_WRHIGHFREQ_Msk,
               BOARD_FLASH_LATENCY << FLASH_ACR_LATENCY_Pos);
-    /* pll1_q_ck unavailable: report HSI so no driver assumes 120 MHz. */
-    h7_clock_set(64000000UL, 64000000UL, 64000000UL);
+    (void)reg_read32(&FLASH->ACR);
+    reg_clear_bits32(&RCC->CR, RCC_CR_PLL1ON | RCC_CR_HSEON);
+    /* pll1_q_ck is off: report 0 Hz for PLL1_Q-derived kernels (SPI1-3, FDCAN1/2). */
+    h7_clock_set(64000000UL, 64000000UL, 0UL);
+    return true;
 }
 
 static bool h7_vos0_enable(void) {
     /* Voltage scaling VOS1 -> ODEN -> VOS0 (RM0433 §6.4.4 "VOS0 activation").
      * PWR is implicitly allocated on H7; SYSCFG needs APB4ENR.SYSCFGEN. */
     reg_rmw32(&PWR->D3CR, PWR_D3CR_VOS_Msk, PWR_D3CR_VOS_1 | PWR_D3CR_VOS_0);
-    if (!spin_until_bits_set(&PWR->D3CR, PWR_D3CR_VOSRDY, BOARD_HSE_SPIN_LIMIT)) {
+    if (!spin_until_masked_eq(&PWR->D3CR, PWR_D3CR_VOSRDY, PWR_D3CR_VOSRDY,
+                              BOARD_HSE_SPIN_LIMIT)) {
         return false;
     }
     reg_set_bits32(&RCC->APB4ENR, RCC_APB4ENR_SYSCFGEN);
     reg_set_bits32(&SYSCFG->PWRCR, SYSCFG_PWRCR_ODEN);
-    return spin_until_bits_set(&PWR->CSR1, PWR_CSR1_ACTVOSRDY, BOARD_HSE_SPIN_LIMIT);
+    return spin_until_masked_eq(&PWR->CSR1, PWR_CSR1_ACTVOSRDY, PWR_CSR1_ACTVOSRDY,
+                                BOARD_HSE_SPIN_LIMIT);
 }
 
-static void h7_pll1_program(void) {
+static bool h7_pll1_program(void) {
     /* PLL1 source and prescaler (RM0433 §8.7.11 RCC_PLLCKSELR): HSE, DIVM1. */
     reg_rmw32(&RCC->PLLCKSELR, RCC_PLLCKSELR_PLLSRC_Msk | RCC_PLLCKSELR_DIVM1_Msk,
               RCC_PLLCKSELR_PLLSRC_HSE | ((uint32_t)BOARD_PLL1_M << RCC_PLLCKSELR_DIVM1_Pos));
@@ -276,9 +304,11 @@ static void h7_pll1_program(void) {
                   ((uint32_t)(BOARD_PLL1_P - 1U) << RCC_PLL1DIVR_P1_Pos) |
                   ((uint32_t)(BOARD_PLL1_Q - 1U) << RCC_PLL1DIVR_Q1_Pos));
     reg_set_bits32(&RCC->CR, RCC_CR_PLL1ON);
-    if (!spin_until_bits_set(&RCC->CR, RCC_CR_PLL1RDY, BOARD_PLL_SPIN_LIMIT)) {
-        reg_clear_bits32(&RCC->CR, RCC_CR_PLL1ON);
+    if (spin_until_masked_eq(&RCC->CR, RCC_CR_PLL1RDY, RCC_CR_PLL1RDY, BOARD_PLL_SPIN_LIMIT)) {
+        return true;
     }
+    reg_clear_bits32(&RCC->CR, RCC_CR_PLL1ON);
+    return false;
 }
 
 static void h7_bus_and_mux_config(void) {
@@ -301,16 +331,21 @@ static void h7_bus_and_mux_config(void) {
 }
 
 static bool h7_clock_init(void) {
+    bool on_hsi = (reg_read32(&RCC->CFGR) & RCC_CFGR_SWS_Msk) == RCC_CFGR_SWS_HSI;
+    bool pll_on = (reg_read32(&RCC->CR) & RCC_CR_PLL1ON) != 0U;
+    if ((!on_hsi || pll_on) && !h7_clock_fallback()) {
+        return false;
+    }
     /* 1. Start HSE and wait HSERDY (RM0433 §8.7.2 RCC_CR). */
     reg_set_bits32(&RCC->CR, RCC_CR_HSEON);
-    if (!spin_until_bits_set(&RCC->CR, RCC_CR_HSERDY, BOARD_HSE_SPIN_LIMIT)) {
+    if (!spin_until_masked_eq(&RCC->CR, RCC_CR_HSERDY, RCC_CR_HSERDY, BOARD_HSE_SPIN_LIMIT)) {
         reg_clear_bits32(&RCC->CR, RCC_CR_HSEON);
-        h7_clock_fallback();
+        (void)h7_clock_fallback();
         return false;
     }
     /* 2. VOS0 and flash latency 4 WS + WRHIGHFREQ=10b (RM0433 §6.4.4, §4.3.8). */
     if (!h7_vos0_enable()) {
-        h7_clock_fallback();
+        (void)h7_clock_fallback();
         return false;
     }
     reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk | FLASH_ACR_WRHIGHFREQ_Msk,
@@ -318,17 +353,15 @@ static bool h7_clock_init(void) {
                   (BOARD_FLASH_WRHIGHFREQ << FLASH_ACR_WRHIGHFREQ_Pos));
     (void)reg_read32(&FLASH->ACR);
     /* 3. PLL1, bus prescalers, kernel muxes, then switch SYSCLK to PLL1. */
-    h7_pll1_program();
-    if ((reg_read32(&RCC->CR) & RCC_CR_PLL1RDY) == 0U) {
-        h7_clock_fallback();
+    if (!h7_pll1_program()) {
+        (void)h7_clock_fallback();
         return false;
     }
     h7_bus_and_mux_config();
     reg_rmw32(&RCC->CFGR, RCC_CFGR_SW_Msk, RCC_CFGR_SW_PLL1);
-    bool ok = spin_until_bits_set(&RCC->CFGR, RCC_CFGR_SWS_Msk, BOARD_PLL_SPIN_LIMIT) &&
-              ((reg_read32(&RCC->CFGR) & RCC_CFGR_SWS_Msk) == RCC_CFGR_SWS_PLL1);
-    if (!ok) {
-        h7_clock_fallback();
+    if (!spin_until_masked_eq(&RCC->CFGR, RCC_CFGR_SWS_Msk, RCC_CFGR_SWS_PLL1,
+                              BOARD_PLL_SPIN_LIMIT)) {
+        (void)h7_clock_fallback();
         return false;
     }
     g_clk_hz[CLK_HCLK] = BOARD_HCLK_HZ;
@@ -372,7 +405,11 @@ void board_init(void) {
     (void)h7_clock_init();
 
     NVIC_SetPriority(SysTick_IRQn, 15U);
-    systick_init(SystemCoreClock);
+    if (SystemCoreClock >= 1000UL) {
+        systick_init(SystemCoreClock);
+    } else {
+        SysTick->CTRL = 0UL;
+    }
 
     /* Status LED PE3: output push-pull, high speed, active high (WeAct CoreBoard). */
     (void)rcc_periph_enable(RCC_PERIPH_GPIOE);

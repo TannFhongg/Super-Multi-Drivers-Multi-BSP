@@ -30,6 +30,9 @@ _Static_assert(BOARD_HSE_HZ >= 4000000UL && BOARD_HSE_HZ <= 16000000UL,
                "BluePill HSE must be 4-16 MHz (DS5319 Table 22)");
 _Static_assert(BOARD_PLL_MUL >= 2U && BOARD_PLL_MUL <= 16U,
                "F1 PLLMUL range is x2..x16 (RM0008 RCC_CFGR.PLLMUL)");
+_Static_assert((BOARD_PLL_MUL != 9U) ||
+                   (((uint32_t)(BOARD_PLL_MUL - 2U) << RCC_CFGR_PLLMULL_Pos) == RCC_CFGR_PLLMULL9),
+               "F1 PLLMUL=9 encoding must match RCC_CFGR_PLLMULL9");
 _Static_assert(BOARD_SYSCLK_HZ == (BOARD_HSE_HZ * BOARD_PLL_MUL), "SYSCLK = HSE * PLLMUL");
 _Static_assert(BOARD_SYSCLK_HZ <= 72000000UL, "F1 SYSCLK max 72 MHz (RM0008 RCC_CFGR.PLLMUL)");
 _Static_assert(BOARD_HCLK_HZ == BOARD_SYSCLK_HZ, "BluePill HPRE = /1");
@@ -156,9 +159,10 @@ static void f1_gpio_config(uint8_t port_idx, uint8_t pin, uint8_t mode_cfg) {
     }
 }
 
-static bool spin_until_bits_set(const volatile uint32_t *reg, uint32_t mask, uint32_t limit) {
+static bool spin_until_masked_eq(const volatile uint32_t *reg, uint32_t mask, uint32_t expected,
+                                 uint32_t limit) {
     for (uint32_t i = 0U; i < limit; i++) {
-        if ((reg_read32(reg) & mask) == mask) {
+        if ((reg_read32(reg) & mask) == expected) {
             return true;
         }
     }
@@ -174,10 +178,33 @@ static void bluepill_clock_set(uint32_t hz) {
     SystemCoreClock = hz;
 }
 
+static bool bluepill_clock_fallback(void) {
+    /* Confirm HSI ready and SWS == HSI BEFORE changing prescalers or lowering
+     * flash latency (RM0008 §7.3.1-§7.3.2, §3.3.3). */
+    reg_set_bits32(&RCC->CR, RCC_CR_HSION);
+    if (!spin_until_masked_eq(&RCC->CR, RCC_CR_HSIRDY, RCC_CR_HSIRDY, BOARD_HSE_SPIN_LIMIT)) {
+        bluepill_clock_set(0UL);
+        return false;
+    }
+    reg_rmw32(&RCC->CFGR, RCC_CFGR_SW_Msk, RCC_CFGR_SW_HSI);
+    if (!spin_until_masked_eq(&RCC->CFGR, RCC_CFGR_SWS_Msk, RCC_CFGR_SWS_HSI,
+                              BOARD_PLL_SPIN_LIMIT)) {
+        bluepill_clock_set(0UL);
+        return false;
+    }
+    reg_rmw32(&RCC->CFGR, RCC_CFGR_HPRE_Msk | RCC_CFGR_PPRE1_Msk | RCC_CFGR_PPRE2_Msk,
+              RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE1_DIV1 | RCC_CFGR_PPRE2_DIV1);
+    reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk, 0U);
+    (void)reg_read32(&FLASH->ACR);
+    reg_clear_bits32(&RCC->CR, RCC_CR_PLLON | RCC_CR_HSEON);
+    bluepill_clock_set(8000000UL);
+    return true;
+}
+
 static bool bluepill_hse_start(void) {
     /* Start HSE (RM0008 §7.3.1 RCC_CR.HSEON / HSERDY). */
     reg_set_bits32(&RCC->CR, RCC_CR_HSEON);
-    if (spin_until_bits_set(&RCC->CR, RCC_CR_HSERDY, BOARD_HSE_SPIN_LIMIT)) {
+    if (spin_until_masked_eq(&RCC->CR, RCC_CR_HSERDY, RCC_CR_HSERDY, BOARD_HSE_SPIN_LIMIT)) {
         return true;
     }
     reg_clear_bits32(&RCC->CR, RCC_CR_HSEON);
@@ -185,44 +212,44 @@ static bool bluepill_hse_start(void) {
 }
 
 static bool bluepill_pll_start(void) {
-    /* PLL: HSE x BOARD_PLL_MUL (RM0008 §7.3.2); wait PLLRDY. */
-    reg_rmw32(&RCC->CFGR,
-              RCC_CFGR_HPRE_Msk | RCC_CFGR_PPRE1_Msk | RCC_CFGR_PPRE2_Msk | RCC_CFGR_PLLSRC_Msk |
-                  RCC_CFGR_PLLXTPRE_Msk | RCC_CFGR_PLLMULL_Msk,
-              RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE1_DIV2 | RCC_CFGR_PPRE2_DIV1 | RCC_CFGR_PLLSRC |
-                  ((uint32_t)BOARD_PLL_MUL << RCC_CFGR_PLLMULL_Pos));
+    /* PLL: HSE x BOARD_PLL_MUL (RM0008 §7.3.2: PLLMUL = factor - 2); wait PLLRDY. */
+    reg_rmw32(&RCC->CFGR, RCC_CFGR_PLLSRC_Msk | RCC_CFGR_PLLXTPRE_Msk | RCC_CFGR_PLLMULL_Msk,
+              RCC_CFGR_PLLSRC | ((uint32_t)(BOARD_PLL_MUL - 2U) << RCC_CFGR_PLLMULL_Pos));
     reg_set_bits32(&RCC->CR, RCC_CR_PLLON);
-    if (spin_until_bits_set(&RCC->CR, RCC_CR_PLLRDY, BOARD_PLL_SPIN_LIMIT)) {
-        return true;
+    if (!spin_until_masked_eq(&RCC->CR, RCC_CR_PLLRDY, RCC_CR_PLLRDY, BOARD_PLL_SPIN_LIMIT)) {
+        reg_clear_bits32(&RCC->CR, RCC_CR_PLLON);
+        return false;
     }
-    reg_clear_bits32(&RCC->CR, RCC_CR_PLLON);
-    return false;
+    /* Set bus prescalers after PLLRDY and before SW=PLL (RM0008 §7.2 APB1 <= 36 MHz). */
+    reg_rmw32(&RCC->CFGR, RCC_CFGR_HPRE_Msk | RCC_CFGR_PPRE1_Msk | RCC_CFGR_PPRE2_Msk,
+              RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE1_DIV2 | RCC_CFGR_PPRE2_DIV1);
+    return true;
 }
 
 static bool bluepill_clock_init(void) {
-    if (!bluepill_hse_start()) {
-        bluepill_clock_set(8000000UL); /* HSI 8 MHz fallback (RM0008 �7.2.2) */
+    bool on_hsi = (reg_read32(&RCC->CFGR) & RCC_CFGR_SWS_Msk) == RCC_CFGR_SWS_HSI;
+    bool pll_on = (reg_read32(&RCC->CR) & RCC_CR_PLLON) != 0U;
+    if ((!on_hsi || pll_on) && !bluepill_clock_fallback()) {
         return false;
     }
-    /* Flash latency 2 WS + prefetch before raising SYSCLK (RM0008 �3.3.3). */
+    if (!bluepill_hse_start()) {
+        (void)bluepill_clock_fallback();
+        return false;
+    }
+    /* Flash latency 2 WS + prefetch before raising SYSCLK (RM0008 §3.3.3). */
     reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk, BOARD_FLASH_LATENCY << FLASH_ACR_LATENCY_Pos);
     reg_set_bits32(&FLASH->ACR, FLASH_ACR_PRFTBE);
     (void)reg_read32(&FLASH->ACR);
 
     if (!bluepill_pll_start()) {
-        bluepill_clock_set(8000000UL);
+        (void)bluepill_clock_fallback();
         return false;
     }
-    /* Switch SYSCLK to PLL and wait SWS == PLL (RM0008 �7.3.2 SW/SWS). */
+    /* Switch SYSCLK to PLL and confirm SWS == PLL (RM0008 §7.3.2 SW/SWS). */
     reg_rmw32(&RCC->CFGR, RCC_CFGR_SW_Msk, RCC_CFGR_SW_PLL);
-    bool ok = spin_until_bits_set(&RCC->CFGR, RCC_CFGR_SWS_Msk, BOARD_PLL_SPIN_LIMIT) &&
-              ((reg_read32(&RCC->CFGR) & RCC_CFGR_SWS_Msk) == RCC_CFGR_SWS_PLL);
-    if (!ok) {
-        reg_rmw32(&RCC->CFGR, RCC_CFGR_SW_Msk, RCC_CFGR_SW_HSI);
-        reg_rmw32(&RCC->CFGR, RCC_CFGR_HPRE_Msk | RCC_CFGR_PPRE1_Msk | RCC_CFGR_PPRE2_Msk,
-                  RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE2_DIV1);
-        reg_rmw32(&FLASH->ACR, FLASH_ACR_LATENCY_Msk, 0U);
-        bluepill_clock_set(8000000UL);
+    if (!spin_until_masked_eq(&RCC->CFGR, RCC_CFGR_SWS_Msk, RCC_CFGR_SWS_PLL,
+                              BOARD_PLL_SPIN_LIMIT)) {
+        (void)bluepill_clock_fallback();
         return false;
     }
     g_clk_hz[CLK_HCLK] = BOARD_HCLK_HZ;
@@ -252,7 +279,11 @@ void board_init(void) {
 
     /* SysTick priority: lowest (15) so driver IRQs are not delayed by the tick. */
     NVIC_SetPriority(SysTick_IRQn, 15U);
-    systick_init(g_clk_hz[CLK_HCLK]);
+    if (g_clk_hz[CLK_HCLK] >= 1000UL) {
+        systick_init(g_clk_hz[CLK_HCLK]);
+    } else {
+        SysTick->CTRL = 0UL;
+    }
 
     /* Status LED on PC13: output push-pull 2 MHz (MODE=10, CNF=00), active low. */
     (void)rcc_periph_enable(RCC_PERIPH_GPIOC);
