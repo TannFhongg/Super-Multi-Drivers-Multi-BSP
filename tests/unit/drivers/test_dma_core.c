@@ -30,6 +30,14 @@ bool board_dma_addr_ok(const void *addr, size_t len) {
     return true;
 }
 
+/* Simulated 32-bit periph_addr used as the MEM2MEM memory source. The public
+ * API takes a 32-bit address; the portable core widens it back to a pointer
+ * (as on the 32-bit target), so on the 64-bit host it cannot be a host
+ * pointer. 0x20004000 is non-zero, 32-byte aligned (H7 board rule) and does
+ * not wrap for the small transfer lengths used here; the board stub and the
+ * fake port never dereference it. */
+#define DMA_SIM_SRC_ADDR 0x20004000U
+
 static mdrv_test_cb_rec_t g_cb_ctx;
 static uint32_t g_cb_calls;
 
@@ -99,6 +107,26 @@ static mdrv_dma_config_t peer_cfg(bool circular) {
     return cfg;
 }
 
+/* Third channel on the same controller as valid_cfg()/peer_cfg() (distinct
+ * from both), used where a free slot on that controller is needed. */
+static mdrv_dma_config_t third_cfg(void) {
+    mdrv_dma_config_t cfg = valid_cfg(false);
+#if defined(MDRV_FAMILY_F1)
+    cfg.ctrl = MDRV_DMA1;
+    cfg.channel = 6U;
+    cfg.request = 0U;
+#elif defined(MDRV_FAMILY_F4)
+    cfg.ctrl = MDRV_DMA2;
+    cfg.channel = 5U;
+    cfg.request = 4U;
+#else
+    cfg.ctrl = MDRV_DMA1;
+    cfg.channel = 2U;
+    cfg.request = 44U;
+#endif
+    return cfg;
+}
+
 #if defined(MDRV_FAMILY_F4) && MDRV_FAMILY_F4
 static mdrv_dma_config_t slot_cfg(uint32_t ctrl, uint8_t channel, uint8_t request) {
     mdrv_dma_config_t cfg = valid_cfg(false);
@@ -143,7 +171,7 @@ static void test_dma_start_wait_complete_and_callbacks(void) {
     static mdrv_dma_t d;
     static MDRV_DMA_BUFFER uint8_t buf[32];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
@@ -214,7 +242,7 @@ static void test_dma_timeout_abort_and_dimension_checks(void) {
     static mdrv_dma_t d;
     static MDRV_DMA_BUFFER uint8_t buf[32];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
@@ -254,7 +282,7 @@ static void test_dma_circular_rx_wrap_and_abort(void) {
     static mdrv_dma_t d;
     static MDRV_DMA_BUFFER uint8_t buf[32];
     mdrv_dma_config_t cfg = valid_cfg(true);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
@@ -292,7 +320,7 @@ static void test_dma_widths_cache_and_start_with_cb(void) {
     static mdrv_dma_t d;
     static MDRV_DMA_BUFFER uint32_t buf32[8];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     cfg.width = MDRV_DMA_WIDTH_16;
@@ -414,7 +442,7 @@ static void test_dma_circular_init_deinit_reinit(void) {
     static mdrv_dma_t other;
     static MDRV_DMA_BUFFER uint8_t buf[64];
     mdrv_dma_config_t cfg = valid_cfg(true);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
@@ -450,16 +478,14 @@ static void test_dma_circular_init_deinit_reinit(void) {
  * untouched (still READY, no hardware start, no cache maintenance). */
 static void test_dma_circular_rejects_mem2mem(void) {
     static mdrv_dma_t d;
-    static MDRV_DMA_BUFFER uint8_t src[32];
     static MDRV_DMA_BUFFER uint8_t dst[32];
     mdrv_dma_config_t cfg = valid_cfg(true);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
-    MDRV_TEST_ASSERT_STATUS(
-        MDRV_ERR_UNSUPPORTED,
-        mdrv_dma_start(&d, MDRV_DMA_MEM2MEM, dst, (uint32_t)(uintptr_t)src, 8U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_UNSUPPORTED,
+                            mdrv_dma_start(&d, MDRV_DMA_MEM2MEM, dst, DMA_SIM_SRC_ADDR, 8U));
     MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&d));
     MDRV_TEST_ASSERT_EQ_U32(0U, g_cb_calls);
     MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)cfg.ctrl, cfg.channel, &st));
@@ -486,7 +512,7 @@ static void test_dma_width32_prio_high_cache_lengths(void) {
     static mdrv_dma_t d;
     static MDRV_DMA_BUFFER uint32_t buf32[8];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     cfg.width = MDRV_DMA_WIDTH_32;
@@ -524,7 +550,7 @@ static void test_dma_width16_all_priorities_cache_length(void) {
     static MDRV_DMA_BUFFER uint16_t buf16[16];
     const mdrv_dma_prio_t prios[] = {MDRV_DMA_PRIO_LOW, MDRV_DMA_PRIO_MEDIUM,
                                      MDRV_DMA_PRIO_HIGH, MDRV_DMA_PRIO_VERY_HIGH};
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     for (size_t i = 0U; i < (sizeof(prios) / sizeof(prios[0])); i++) {
@@ -559,7 +585,7 @@ static void test_dma_width_priority_buffer_bounds(void) {
     static mdrv_dma_t d;
     static MDRV_DMA_BUFFER uint8_t buf[64];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     cfg.width = MDRV_DMA_WIDTH_32;
@@ -608,37 +634,33 @@ static void test_dma_width_priority_buffer_bounds(void) {
 /* ------------------------------------------------------------------------- */
 
 /* F4 RM0383 section 9.3.6: DMA1 does not support memory-to-memory; DMA2 does.
- * The fake port returns UNSUPPORTED for MEM2MEM on F4 DMA1, so a rejected
- * start must roll back to idle with no callback and no cache side effects on
- * F4 DMA1. On every family a MEM2MEM transfer on a MEM2MEM-capable channel
- * cleans the source (periph_addr) and invalidates the destination before the
- * callback. */
+ * On every family a MEM2MEM transfer on a MEM2MEM-capable channel cleans the
+ * source (periph_addr) and invalidates the destination before the callback;
+ * the same F4 DMA1 path is covered by test_dma_mem2mem_f4_dma1_unsupported. */
 static void test_dma_mem2mem_start_and_cache(void) {
     static mdrv_dma_t d;
-    static MDRV_DMA_BUFFER uint8_t src[32];
     static MDRV_DMA_BUFFER uint8_t dst[32];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
-    (void)memset(src, 0U, sizeof(src));
     (void)memset(dst, 0U, sizeof(dst));
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
 
     /* MEM2MEM acceptance depends on the family: F4 DMA2 (valid_cfg) supports
      * it; F1 DMA1 and H7 DMA1 also support it in the fake port. */
     mdrv_fake_dma_script_wait_event((uint32_t)cfg.ctrl, cfg.channel, 1U, MDRV_FAKE_DMA_EV_TC, 1U);
-    MDRV_TEST_ASSERT_STATUS(MDRV_OK,
-                            mdrv_dma_start(&d, MDRV_DMA_MEM2MEM, dst,
-                                           (uint32_t)(uintptr_t)src, 8U));
+    MDRV_TEST_ASSERT_STATUS(
+        MDRV_OK, mdrv_dma_start(&d, MDRV_DMA_MEM2MEM, dst, DMA_SIM_SRC_ADDR, 8U));
     MDRV_TEST_ASSERT_TRUE(mdrv_dma_is_busy(&d));
     /* Source (periph_addr) is the memory source for MEM2MEM: it is validated
-     * and cache-cleaned before start with count * 1 bytes; the destination
-     * (mem) is cache-invalidated at completion before the callback. */
+     * and cache-cleaned before start with count * 1 bytes, and the clean uses
+     * exactly the 32-bit source address passed in (never the destination). */
     mdrv_fake_dma_get_stats(&st);
     MDRV_TEST_ASSERT_EQ_U32(1U, st.cache_clean_calls);
     MDRV_TEST_ASSERT_EQ_SIZE(8U, st.last_cache_len);
-    MDRV_TEST_ASSERT_TRUE(st.last_cache_addr == (const void *)src);
+    MDRV_TEST_ASSERT_EQ_U32(DMA_SIM_SRC_ADDR, (uint32_t)(uintptr_t)st.last_cache_addr);
+    MDRV_TEST_ASSERT_TRUE(st.last_cache_addr != (const void *)dst);
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_wait(&d, 20U));
     /* Destination is cache-invalidated at completion before the callback. */
     mdrv_fake_dma_get_stats(&st);
@@ -651,30 +673,33 @@ static void test_dma_mem2mem_start_and_cache(void) {
 
 #if defined(MDRV_FAMILY_H7)
     /* MEM2MEM source follows the board alignment rule on H7. */
-    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_ARG,
-                            mdrv_dma_start(&d, MDRV_DMA_MEM2MEM, dst,
-                                           (uint32_t)(uintptr_t)&src[1], 8U));
+    MDRV_TEST_ASSERT_STATUS(
+        MDRV_ERR_ARG,
+        mdrv_dma_start(&d, MDRV_DMA_MEM2MEM, dst, (DMA_SIM_SRC_ADDR + 1U), 8U));
     MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&d));
 #endif
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&d));
 }
 
 #if defined(MDRV_FAMILY_F4) && MDRV_FAMILY_F4
-/* F4 DMA1 MEM2MEM is rejected by the backend (RM0383 section 9.3.6). The
- * portable core must roll the handle back to idle with no callback and the
- * handle must remain usable. */
+/* F4 DMA1 MEM2MEM is rejected by the backend (RM0383 section 9.3.6). Per
+ * dma.h, an UNSUPPORTED start is rejected before touching hardware and must
+ * leave the handle completely unchanged (byte-identical) with no callback;
+ * the handle must remain READY and usable. */
 static void test_dma_mem2mem_f4_dma1_unsupported(void) {
     static mdrv_dma_t d;
-    static MDRV_DMA_BUFFER uint8_t src[32];
+    static mdrv_dma_t before;
     static MDRV_DMA_BUFFER uint8_t dst[32];
     mdrv_dma_config_t cfg = slot_cfg((uint32_t)MDRV_DMA1, 3U, 0U);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
-    MDRV_TEST_ASSERT_STATUS(
-        MDRV_ERR_UNSUPPORTED,
-        mdrv_dma_start(&d, MDRV_DMA_MEM2MEM, dst, (uint32_t)(uintptr_t)src, 8U));
+    (void)memcpy(&before, &d, sizeof(d));
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_UNSUPPORTED,
+                            mdrv_dma_start(&d, MDRV_DMA_MEM2MEM, dst, DMA_SIM_SRC_ADDR, 8U));
+    /* The rejected start leaves the handle byte-identical. */
+    MDRV_TEST_ASSERT_EQ_U32(0, memcmp(&d, &before, sizeof(d)));
     MDRV_TEST_ASSERT_FALSE(mdrv_dma_is_busy(&d));
     MDRV_TEST_ASSERT_EQ_U32(0U, g_cb_calls);
     MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_slot_stats((uint32_t)cfg.ctrl, cfg.channel, &st));
@@ -697,7 +722,7 @@ static void test_dma_init_failure_rollback(void) {
     static mdrv_dma_t other;
     static MDRV_DMA_BUFFER uint8_t buf[32];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_push_init_status(MDRV_ERR_TIMEOUT));
@@ -736,7 +761,7 @@ static void test_dma_start_rejected_while_active_untouched(void) {
     static MDRV_DMA_BUFFER uint8_t buf_a[32];
     static MDRV_DMA_BUFFER uint8_t buf_b[32];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
@@ -806,7 +831,7 @@ static void test_dma_stop_timeout_abort_retry(void) {
     static mdrv_dma_t other;
     static MDRV_DMA_BUFFER uint8_t buf[32];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
@@ -877,7 +902,7 @@ static void test_dma_stop_timeout_deinit_retry(void) {
     static mdrv_dma_t other;
     static MDRV_DMA_BUFFER uint8_t buf[32];
     mdrv_dma_config_t cfg = valid_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
@@ -933,7 +958,7 @@ static void test_dma_stop_timeout_owner_claim_and_xfer_ctx(void) {
     static MDRV_DMA_BUFFER uint8_t buf[32];
     mdrv_dma_config_t cfg = valid_cfg(false);
     mdrv_dma_config_t pcfg = peer_cfg(false);
-    mdrv_fake_dma_stats_t st;
+    static mdrv_fake_dma_stats_t st;
 
     reset_fixture();
     MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
@@ -969,6 +994,87 @@ static void test_dma_stop_timeout_owner_claim_and_xfer_ctx(void) {
     MDRV_TEST_ASSERT_EQ_U32(2U, st.deinit_calls);
 }
 
+/* Shared controller clock ownership: two owners on the same controller. The
+ * port clock-release hook is called only when the last owner on that
+ * controller is released (successful deinit or failed-init rollback), never
+ * on abort, never while another owner remains, and never while hardware is
+ * still initialised (fake contract diagnostic while_owned). */
+static void test_dma_clock_release_two_owners(void) {
+    static mdrv_dma_t d;
+    static mdrv_dma_t peer;
+    static mdrv_dma_t third;
+    static MDRV_DMA_BUFFER uint8_t buf[32];
+    mdrv_dma_config_t cfg = valid_cfg(false);
+    mdrv_dma_config_t pcfg = peer_cfg(false);
+    mdrv_dma_config_t tcfg = third_cfg();
+    uint32_t ctrl_index = (uint32_t)cfg.ctrl;
+    uint32_t last_index = 0xFFFFFFFFU;
+    static mdrv_fake_dma_stats_t st;
+
+    reset_fixture();
+    mdrv_fake_dma_clear_clock_release_log();
+    MDRV_TEST_ASSERT_TRUE(pcfg.ctrl == cfg.ctrl);
+    MDRV_TEST_ASSERT_TRUE(tcfg.ctrl == cfg.ctrl);
+    MDRV_TEST_ASSERT_TRUE(tcfg.channel != cfg.channel);
+    MDRV_TEST_ASSERT_TRUE(tcfg.channel != pcfg.channel);
+
+    /* Two owners on the same controller. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&d, &cfg));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_init(&peer, &pcfg));
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_FALSE(mdrv_fake_dma_get_last_clock_release(&last_index));
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(ctrl_index));
+
+    /* A successful abort stops the transfer but never releases the clock. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK,
+                            mdrv_dma_start(&d, MDRV_DMA_MEM2PERIPH, buf, 0x100U, 4U));
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_abort(&d));
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(ctrl_index));
+
+    /* A failed init while another owner exists rolls back only its own slot
+     * and must not gate the shared clock. */
+    mdrv_fake_dma_push_init_status(MDRV_ERR_TIMEOUT);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_dma_init(&third, &tcfg));
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_owners[ctrl_index][tcfg.channel] == NULL);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_owners[ctrl_index][cfg.channel] == &d);
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_owners[ctrl_index][pcfg.channel] == &peer);
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(ctrl_index));
+
+    /* Releasing the first owner keeps the clock: the peer still owns it. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&d));
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_fake_dma_get_clock_release_count(ctrl_index));
+    MDRV_TEST_ASSERT_FALSE(mdrv_fake_dma_get_last_clock_release(&last_index));
+
+    /* Releasing the last owner of the controller gates the clock exactly once
+     * for that controller index, with no contract-violation diagnostics. */
+    MDRV_TEST_ASSERT_STATUS(MDRV_OK, mdrv_dma_deinit(&peer));
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(1U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_fake_dma_get_clock_release_count(ctrl_index));
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_dma_get_last_clock_release(&last_index));
+    MDRV_TEST_ASSERT_EQ_U32(ctrl_index, last_index);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_invalid_index_calls);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_while_owned_calls);
+
+    /* A failed init that was the last (only) owner rolls back its own slot
+     * and gates the clock once. */
+    mdrv_fake_dma_clear_clock_release_log();
+    mdrv_fake_dma_push_init_status(MDRV_ERR_TIMEOUT);
+    MDRV_TEST_ASSERT_STATUS(MDRV_ERR_TIMEOUT, mdrv_dma_init(&d, &cfg));
+    MDRV_TEST_ASSERT_TRUE(mdrv_dma_owners[ctrl_index][cfg.channel] == NULL);
+    mdrv_fake_dma_get_stats(&st);
+    MDRV_TEST_ASSERT_EQ_U32(1U, st.clock_release_calls);
+    MDRV_TEST_ASSERT_EQ_U32(1U, mdrv_fake_dma_get_clock_release_count(ctrl_index));
+    MDRV_TEST_ASSERT_EQ_U32(0U, st.clock_release_while_owned_calls);
+}
+
 int main(void) {
     const mdrv_test_case_t cases[] = {
         {"dma_init_validate_claim_and_deinit", test_dma_init_validate_claim_and_deinit},
@@ -994,6 +1100,7 @@ int main(void) {
         {"dma_stop_timeout_deinit_retry", test_dma_stop_timeout_deinit_retry},
         {"dma_stop_timeout_owner_claim_and_xfer_ctx",
          test_dma_stop_timeout_owner_claim_and_xfer_ctx},
+        {"dma_clock_release_two_owners", test_dma_clock_release_two_owners},
     };
     return mdrv_test_run_all(cases, sizeof(cases) / sizeof(cases[0]), "dma_core");
 }
