@@ -1,4 +1,4 @@
-/* dma_f1.c â DMA1 backend for STM32F103 (fixed channels 1..7, no DMAMUX).
+/* dma_f1.c -- DMA1 backend for STM32F103 (fixed channels 1..7, no DMAMUX).
  *
  * Register accesses go through src/port/common/reg.h with offsets taken from
  * the CMSIS DMA_TypeDef / DMA_Channel_TypeDef layout. Sources:
@@ -21,6 +21,10 @@
 #include "port/common/reg.h"
 #include "port/common/rcc_periph.h"
 
+/* Prototype from the dma_port.h contract snapshot. Kept local so this backend
+ * builds cleanly (-Wmissing-prototypes) until the shared header is updated. */
+void mdrv_dma_port_clock_release(uint32_t ctrl_index);
+
 _Static_assert(offsetof(DMA_Channel_TypeDef, CCR) == 0x00U, "DMA_CCRx offset");
 _Static_assert(offsetof(DMA_Channel_TypeDef, CNDTR) == 0x04U, "DMA_CNDTRx offset");
 _Static_assert(offsetof(DMA_Channel_TypeDef, CPAR) == 0x08U, "DMA_CPARx offset");
@@ -38,6 +42,10 @@ enum { PS_MAGIC = 0, PS_CTRL, PS_CH, PS_CFG, PS_FLAGS, PS_WORDS_USED };
 #define CFG_WIDTH_MASK 0x3UL
 #define CFG_PRIO_MASK 0x3UL
 #define FLAG_STARTED (1UL << 0U)
+
+/* Short bounded internal wait for EN=0 before (re)programming (no timeout
+ * parameter on init/start; matches the portable core's stop timeout). */
+#define EN_CLEAR_TIMEOUT_MS 10U
 
 /* DMA_ISR/IFCR per-channel flag layout: 4 bits at 4*(ch-1):
  * GIF (0), TCIF/CTCIF (1), HTIF/CHTIF (2), TEIF/CTEIF (3). */
@@ -103,6 +111,12 @@ static uint32_t cfg_prio(uint32_t cfg) {
     return (cfg >> CFG_PRIO_SHIFT) & CFG_PRIO_MASK;
 }
 
+static uint32_t cfg_word(const mdrv_dma_config_t *cfg) {
+    return (cfg->circular ? CFG_CIRC_BIT : 0U) |
+           (((uint32_t)cfg->width & CFG_WIDTH_MASK) << CFG_WIDTH_SHIFT) |
+           (((uint32_t)cfg->priority & CFG_PRIO_MASK) << CFG_PRIO_SHIFT);
+}
+
 static uint32_t width_bytes(uint32_t width) {
     if (width == (uint32_t)MDRV_DMA_WIDTH_16) {
         return 2U;
@@ -121,6 +135,10 @@ static void clear_channel_flags(uint32_t ch) {
 static void mask_irq(uint32_t ch) {
     nvic_disable_irq(channel_irqn(ch));
     nvic_clear_pending(channel_irqn(ch));
+}
+
+static bool wait_en_cleared(volatile uint32_t *ccr, uint32_t timeout_ms) {
+    return reg_wait_bits32(ccr, DMA_CCR_EN, 0U, timeout_ms, board_tick_ms) != 0U;
 }
 
 mdrv_status_t mdrv_dma_port_validate(const mdrv_dma_config_t *cfg) {
@@ -144,6 +162,7 @@ mdrv_status_t mdrv_dma_port_init(mdrv_dma_port_state_t *ps, const mdrv_dma_confi
     if ((ps == NULL) || (cfg == NULL)) {
         return MDRV_ERR_ARG;
     }
+    (void)memset(ps, 0, sizeof(*ps));
     mdrv_status_t st = mdrv_dma_port_validate(cfg);
     if (st != MDRV_OK) {
         return st;
@@ -151,18 +170,21 @@ mdrv_status_t mdrv_dma_port_init(mdrv_dma_port_state_t *ps, const mdrv_dma_confi
     if ((cfg->ctrl != MDRV_DMA1) || !rcc_periph_enable(RCC_PERIPH_DMA1)) {
         return MDRV_ERR_ARG;
     }
-    uint32_t ch = cfg->channel;
-    /* RM0008 §13.3.3: disable the channel and clear its flags before use. */
-    reg_clear_bits32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR)), DMA_CCR_EN);
+    uint32_t ch = (uint32_t)cfg->channel;
+    volatile uint32_t *ccr = ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR));
+    /* RM0008 §13.3.3: disable the channel before programming; wait bounded
+     * for EN=0 and never reprogram a channel that is still active. */
+    mask_irq(ch);
+    reg_clear_bits32(ccr, DMA_CCR_EN);
+    if (!wait_en_cleared(ccr, EN_CLEAR_TIMEOUT_MS)) {
+        return MDRV_ERR_TIMEOUT;
+    }
     clear_channel_flags(ch);
-    reg_write32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR)), 0U);
-    (void)memset(ps, 0, sizeof(*ps));
+    reg_write32(ccr, 0U);
     ps->words[PS_MAGIC] = PS_MAGIC_VALUE;
     ps->words[PS_CTRL] = (uint32_t)cfg->ctrl;
     ps->words[PS_CH] = ch;
-    ps->words[PS_CFG] = (cfg->circular ? CFG_CIRC_BIT : 0U) |
-                        (((uint32_t)cfg->width & CFG_WIDTH_MASK) << CFG_WIDTH_SHIFT) |
-                        (((uint32_t)cfg->priority & CFG_PRIO_MASK) << CFG_PRIO_SHIFT);
+    ps->words[PS_CFG] = cfg_word(cfg);
     ps->words[PS_FLAGS] = 0U;
     return MDRV_OK;
 }
@@ -177,6 +199,14 @@ void mdrv_dma_port_deinit(mdrv_dma_port_state_t *ps) {
     }
     if (ps != NULL) {
         (void)memset(ps, 0, sizeof(*ps));
+    }
+}
+
+void mdrv_dma_port_clock_release(uint32_t ctrl_index) {
+    /* F1 has only DMA1 (controller index 0); gate the shared bus clock when
+     * the portable core reports the last owner released. */
+    if (ctrl_index == (uint32_t)MDRV_DMA1) {
+        (void)rcc_periph_disable(RCC_PERIPH_DMA1);
     }
 }
 
@@ -222,10 +252,15 @@ mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
     }
     bool circular = (cfg & CFG_CIRC_BIT) != 0U;
     volatile uint32_t *ccr = ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR));
-    /* RM0008 §13.3.3 steps 1-6: configure while disabled, flags cleared.
-     * MEM2MEM: CPAR is the source address, CMAR the destination; DIR is
-     * ignored and both pointers increment. */
+    /* RM0008 §13.3.3 steps 1-6: mask the line, disable the channel (bounded
+     * EN=0 wait), clear flags, then program while disabled. MEM2MEM: CPAR is
+     * the source address, CMAR the destination; DIR is ignored and both
+     * pointers increment. */
+    mask_irq(ch);
     reg_clear_bits32(ccr, DMA_CCR_EN);
+    if (!wait_en_cleared(ccr, EN_CLEAR_TIMEOUT_MS)) {
+        return MDRV_ERR_TIMEOUT;
+    }
     clear_channel_flags(ch);
     reg_write32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CPAR)), periph_addr);
     reg_write32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CMAR)), (uint32_t)(uintptr_t)mem);
@@ -251,11 +286,20 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
     }
     mask_irq(ch);
     volatile uint32_t *ccr = ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR));
-    /* RM0008 §13.4.3: EN is cleared by software for non-circular transfers. */
-    reg_clear_bits32(ccr, DMA_CCR_EN);
-    uint8_t cleared = reg_wait_bits32(ccr, DMA_CCR_EN, 0U, timeout_ms, board_tick_ms);
+    /* RM0008 §13.4.3: clear EN and wait EN=0 bounded by timeout_ms; clear
+     * channel flags best effort even on timeout (ES096 §2.4.1: no GIF). */
+    reg_clear_bits32(ccr, DMA_CCR_EN | DMA_CCR_TCIE | DMA_CCR_TEIE | DMA_CCR_HTIE);
+    bool cleared = wait_en_cleared(ccr, timeout_ms);
     clear_channel_flags(ch);
-    return (cleared != 0U) ? MDRV_OK : MDRV_ERR_TIMEOUT;
+    ps->words[PS_FLAGS] &= ~(uint32_t)FLAG_STARTED;
+    return cleared ? MDRV_OK : MDRV_ERR_TIMEOUT;
+}
+
+static void irq_ack_terminal(mdrv_dma_port_state_t *ps, uint32_t ch) {
+    mask_irq(ch);
+    reg_clear_bits32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR)), DMA_CCR_EN);
+    clear_channel_flags(ch);
+    ps->words[PS_FLAGS] &= ~(uint32_t)FLAG_STARTED;
 }
 
 bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status) {
@@ -263,13 +307,16 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
     if ((out_status == NULL) || !ps_decode(ps, &ch)) {
         return false;
     }
+    if ((ps->words[PS_FLAGS] & FLAG_STARTED) == 0U) {
+        /* Spurious IRQ before start: clear any stale flags, report nothing. */
+        clear_channel_flags(ch);
+        return false;
+    }
     uint32_t shift = CH_SHIFT(ch);
     uint32_t flags = reg_read32(isr_reg()) >> shift;
     if ((flags & FLAG_TE_MASK) != 0U) {
-        mask_irq(ch);
-        reg_clear_bits32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR)), DMA_CCR_EN);
-        clear_channel_flags(ch);
         *out_status = MDRV_ERR_DMA;
+        irq_ack_terminal(ps, ch);
         return true;
     }
     if ((flags & FLAG_TC_MASK) == 0U) {
@@ -285,10 +332,8 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
         return false;
     }
     /* F1 keeps EN set after TC (RM0008 §13.4.3); disable now and mask IRQ. */
-    mask_irq(ch);
-    reg_clear_bits32(ch_reg(ch, offsetof(DMA_Channel_TypeDef, CCR)), DMA_CCR_EN);
-    clear_channel_flags(ch);
     *out_status = MDRV_OK;
+    irq_ack_terminal(ps, ch);
     return true;
 }
 

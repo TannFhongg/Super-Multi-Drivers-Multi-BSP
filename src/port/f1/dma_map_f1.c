@@ -21,19 +21,22 @@ bool mdrv_dma_port_map_uart(mdrv_uart_id_t id, mdrv_dir_t dir, mdrv_dma_route_t 
         return false;
     }
     bool tx = (dir == MDRV_DIR_TX);
-    out->ctrl = MDRV_DMA1;
-    out->request = 0U;
+    uint8_t ch = 0U;
     switch (id) {
     case MDRV_UART1:
-        out->channel = (uint8_t)(tx ? 4U : 5U);
-        return true;
+        ch = (uint8_t)(tx ? 4U : 5U);
+        break;
     case MDRV_UART2:
-        out->channel = (uint8_t)(tx ? 7U : 6U);
-        return true;
+        ch = (uint8_t)(tx ? 7U : 6U);
+        break;
     case MDRV_UART3:
-        out->channel = (uint8_t)(tx ? 2U : 3U);
-        return true;
+        ch = (uint8_t)(tx ? 2U : 3U);
+        break;
     default:
         return false;
     }
+    out->ctrl = MDRV_DMA1;
+    out->channel = ch;
+    out->request = 0U;
+    return true;
 }
