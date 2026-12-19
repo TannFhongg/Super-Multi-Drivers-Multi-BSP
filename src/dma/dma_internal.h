@@ -18,10 +18,6 @@
 #include "dma_port.h"
 #include "mdrv/board.h"
 
-/* Declaration owned by A1 in src/core/dma_transfer.h; repeated here only so
- * dma.c compiles with -Wmissing-prototypes until that header update lands. */
-mdrv_status_t mdrv_dma_check_uart_route(mdrv_dma_t *d, mdrv_uart_id_t id, mdrv_dir_t dir);
-
 /* Handle word map (24 x uint32_t, ADR-0001). */
 #define DMA_W_MAGIC  0U
 #define DMA_W_FLAGS  1U
@@ -200,10 +196,14 @@ static inline void dma_release_claim_if_last(mdrv_dma_t *d, uint32_t ci, uint32_
             break;
         }
     }
-    mdrv_crit_unlock(key);
     if (last) {
+        /* Non-blocking RCC write under the same lock as the slot clear so a
+         * concurrent init cannot claim the slot between the last-owner check
+         * and gating the shared controller clock (init re-enables the clock
+         * after claiming). */
         mdrv_dma_port_clock_release(ci);
     }
+    mdrv_crit_unlock(key);
 }
 
 #endif /* MDRV_DMA_INTERNAL_H */

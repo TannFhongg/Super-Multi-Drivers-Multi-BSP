@@ -258,12 +258,16 @@ mdrv_status_t mdrv_dma_deinit(mdrv_dma_t *d) {
     }
     /* ADR-0015 release ordering: mask/clear stale IRQ state and disable the
      * channel before the owner slot is cleared. */
+    /* ADR-0015 release ordering: mask/clear stale IRQ state and disable the
+     * channel before the owner slot is cleared. The port teardown may wait
+     * (bounded EN=0 in register backends), so it must run with the critical
+     * lock released; the owner slot still resolves to this handle throughout,
+     * so any stale IRQ observes valid state until teardown completes. */
     mdrv_dma_port_state_t ps;
     key = mdrv_crit_lock();
     ps_load(d, &ps);
-    mdrv_dma_port_deinit(&ps);
-    ps_store(d, &ps);
     mdrv_crit_unlock(key);
+    mdrv_dma_port_deinit(&ps);
 
     dma_release_claim_if_last(d, ci, si);
     key = mdrv_crit_lock();
@@ -281,6 +285,21 @@ typedef struct {
     mdrv_dma_cb_t cb;
     void *ctx;
 } dma_start_req_t;
+
+/* MEM2MEM support is a handle-config property checked before any cache
+ * maintenance or handle mutation: circular MEM2MEM is unsupported everywhere
+ * and on F4 only DMA2 supports memory-to-memory (RM0383 §9.3.6). */
+static bool dma_mem2mem_supported(uint32_t flags, uint32_t desc) {
+    if ((flags & DMA_CIRC_BIT) != 0UL) {
+        return false;
+    }
+#if defined(MDRV_FAMILY_F4) && MDRV_FAMILY_F4
+    return desc_ctrl(desc) != (uint32_t)MDRV_DMA1;
+#else
+    (void)desc;
+    return true;
+#endif
+}
 
 static mdrv_status_t dma_start_check(mdrv_dma_t *d, const dma_start_req_t *rq,
                                      uint32_t *out_desc) {
@@ -301,7 +320,7 @@ static mdrv_status_t dma_start_check(mdrv_dma_t *d, const dma_start_req_t *rq,
     if (state != DMA_ST_READY) {
         return MDRV_ERR_BUSY; /* rejection never disturbs the active transfer */
     }
-    if (((flags & DMA_CIRC_BIT) != 0UL) && (rq->dir == MDRV_DMA_MEM2MEM)) {
+    if ((rq->dir == MDRV_DMA_MEM2MEM) && !dma_mem2mem_supported(flags, hdr_desc(&h))) {
         return MDRV_ERR_UNSUPPORTED;
     }
     *out_desc = hdr_desc(&h);
@@ -368,29 +387,32 @@ static mdrv_status_t dma_start_run(mdrv_dma_t *d, const dma_start_req_t *rq) {
         mdrv_crit_unlock(key);
         return hdr_is_init(&h) ? MDRV_ERR_BUSY : MDRV_ERR_STATE;
     }
+    dma_hdr_t before = h;
+    mdrv_dma_port_state_t ps;
     dma_start_commit_init(&h, rq);
     hdr_store(d, &h);
-    mdrv_dma_port_state_t ps;
     ps_load(d, &ps);
     mdrv_crit_unlock(key);
     st = mdrv_dma_port_start(&ps, rq->dir, rq->mem, rq->periph_addr, rq->count);
     key = mdrv_crit_lock();
-    ps_store(d, &ps);
+    hdr_load(d, &h);
     if (st != MDRV_OK) {
-        hdr_load(d, &h);
-        uint32_t now = hdr_state(&h);
         if (st == MDRV_ERR_TIMEOUT) {
             /* EN did not clear: the channel was not restarted. Keep the handle
              * claimed and busy/STUCK so the borrowed buffer stays owned until
              * a later abort/deinit observes EN=0 and delivers ABORTED. */
-            if (now == DMA_ST_ACTIVE) {
+            if (hdr_state(&h) == DMA_ST_ACTIVE) {
                 hdr_set_state(&h, DMA_ST_STUCK);
             }
             hdr_set_last(&h, (uint32_t)MDRV_ERR_TIMEOUT);
-        } else if (now == DMA_ST_ACTIVE) {
-            hdr_set_state(&h, DMA_ST_READY);
+            hdr_store(d, &h);
+        } else if (hdr_state(&h) == DMA_ST_ACTIVE) {
+            /* Rejected port start: no transfer was accepted and no terminal
+             * IRQ can have completed one while hardware was never enabled;
+             * restore the pre-start handle byte-for-byte. If an IRQ already
+             * moved the handle out of ACTIVE, keep that newer state. */
+            hdr_store(d, &before);
         }
-        hdr_store(d, &h);
     }
     mdrv_crit_unlock(key);
     return st;

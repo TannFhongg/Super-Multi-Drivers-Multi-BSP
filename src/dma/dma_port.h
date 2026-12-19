@@ -80,14 +80,20 @@ mdrv_status_t mdrv_dma_port_init(mdrv_dma_port_state_t *ps, const mdrv_dma_confi
 
 /* Disable the channel/NVIC IRQ and clear flags (must not reset or gate the
  * shared controller clock: another channel on the same controller may still
- * be owned). Safe on an uninitialised *ps. */
+ * be owned). Called by the portable core with the critical lock released
+ * because a register backend may perform a bounded wait for EN=0; a host
+ * fake must not be invoked under the critical lock. Safe on an
+ * uninitialised *ps. */
 void mdrv_dma_port_deinit(mdrv_dma_port_state_t *ps);
 
 /* Gate the shared controller bus clock off. Called by the portable core only
  * when the last owner of controller `ctrl_index` is released by a successful
  * deinit (or a failed-init rollback of its own claim); never called while
- * another owner exists. A weak no-op default is provided for host fakes;
- * register backends provide the strong definition. */
+ * another owner exists. Must only touch the RCC register (non-blocking, no
+ * wait) because the portable core calls it inside the short critical section
+ * that also clears the owner slot, keeping the last-owner check and clock
+ * gating race-free against a concurrent init. A weak no-op default is
+ * provided for host fakes; register backends provide the strong definition. */
 void mdrv_dma_port_clock_release(uint32_t ctrl_index);
 
 /* Program direction, addresses, count and control bits, enable the NVIC line
