@@ -283,6 +283,43 @@ static void test_f1_dma_programmed_cndtr_partial_rearm_and_circular(void) {
     MDRV_TEST_ASSERT_EQ_U32(2U, reg_read32(&DMA1_Channel1->CNDTR));
 }
 
+static void test_f1_shadow_layout_offsets_and_bounds(void) {
+    uint32_t host_word = 0xCAFEBABEU;
+    const uintptr_t bank = (uintptr_t)&g_mdrv_shadow_f1;
+    const uintptr_t bank_end = bank + sizeof(g_mdrv_shadow_f1);
+
+    mdrv_reg_shim_reset();
+    mdrv_shadow_f1_reset();
+    mdrv_shadow_f1_attach();
+
+    /* RM0008 Table 81 / vendored CMSIS: channel blocks at +0x08, stride 0x14. */
+    MDRV_TEST_ASSERT_EQ_U32(0x08U, (uint32_t)(DMA1_Channel1_BASE - DMA1_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x14U, (uint32_t)(DMA1_Channel2_BASE - DMA1_Channel1_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x80U, (uint32_t)(DMA1_Channel7_BASE - DMA1_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x14U, (uint32_t)(DMA1_Channel7_BASE - DMA1_Channel6_BASE));
+
+    /* Every peripheral base must resolve inside the shadow bank (host safety). */
+    MDRV_TEST_ASSERT_TRUE((RCC_BASE >= bank) && (RCC_BASE + sizeof(RCC_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((DMA1_BASE >= bank) && (DMA1_BASE + sizeof(DMA_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((DMA1_Channel1_BASE >= bank) &&
+                          (DMA1_Channel1_BASE + sizeof(DMA_Channel_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((DMA1_Channel7_BASE >= bank) &&
+                          (DMA1_Channel7_BASE + sizeof(DMA_Channel_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((USART1_BASE >= bank) && (USART1_BASE + sizeof(USART_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((USART2_BASE >= bank) && (USART2_BASE + sizeof(USART_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((USART3_BASE >= bank) && (USART3_BASE + sizeof(USART_TypeDef) <= bank_end));
+
+    /* Out-of-bank register accesses are refused without touching host memory. */
+    reg_write32(&host_word, 0x12345678U);
+    MDRV_TEST_ASSERT_EQ_U32(0xCAFEBABEU, host_word);
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&host_word));
+    reg_rmw32(&host_word, 0U, 0xFFFFFFFFU);
+    MDRV_TEST_ASSERT_EQ_U32(0xCAFEBABEU, host_word);
+    MDRV_TEST_ASSERT_EQ_SIZE(3U, mdrv_reg_shim_oob_count());
+    MDRV_TEST_ASSERT_EQ_SIZE(0U, mdrv_reg_shim_log_count());
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_shadow_f1_uart_ctl(0U)->unclocked_access_count);
+}
+
 int main(void) {
     const mdrv_test_case_t cases[] = {
         {"f1_rcc_enable_reset_and_unclocked_tracking",
@@ -292,6 +329,7 @@ int main(void) {
         {"f1_dma_ifcr_en_delay_step_and_erratum", test_f1_dma_ifcr_en_delay_step_and_erratum},
         {"f1_dma_programmed_cndtr_partial_rearm_and_circular",
          test_f1_dma_programmed_cndtr_partial_rearm_and_circular},
+        {"f1_shadow_layout_offsets_and_bounds", test_f1_shadow_layout_offsets_and_bounds},
     };
     return mdrv_test_run_all(cases, sizeof(cases) / sizeof(cases[0]), "shadow_f1_c11");
 }

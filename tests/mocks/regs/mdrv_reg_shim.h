@@ -32,6 +32,15 @@ typedef void (*mdrv_reg_write_hook_t)(volatile uint32_t *addr, uint32_t new_val,
 void mdrv_reg_shim_reset(void);
 void mdrv_reg_shim_set_hooks(mdrv_reg_read_hook_t r_hook, mdrv_reg_write_hook_t w_hook, void *ctx);
 
+/* Host-safety guard: when a bounds region is set, reads/writes/rmw to any
+ * address outside [base, base + size) are refused without dereferencing host
+ * memory and counted by mdrv_reg_shim_oob_count(). Shadow attach functions
+ * register their shadow bank here so a backend address calculation that
+ * drifts outside the bank cannot touch real host memory. */
+void mdrv_reg_shim_set_bounds(const void *base, size_t size);
+void mdrv_reg_shim_clear_bounds(void);
+size_t mdrv_reg_shim_oob_count(void);
+
 size_t mdrv_reg_shim_log_count(void);
 bool mdrv_reg_shim_log_overflowed(void);
 bool mdrv_reg_shim_log_get(size_t index, mdrv_reg_log_entry_t *out);

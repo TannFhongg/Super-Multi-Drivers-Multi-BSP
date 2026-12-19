@@ -256,6 +256,47 @@ static void test_h7_dma_programmed_ndtr_partial_rearm_and_circular(void) {
     MDRV_TEST_ASSERT_EQ_U32(5U, reg_read32(&DMA1_Stream0->NDTR));
 }
 
+static void test_h7_shadow_layout_offsets_and_bounds(void) {
+    uint32_t host_word = 0xCAFEBABEU;
+    const uintptr_t bank = (uintptr_t)&g_mdrv_shadow_h7;
+    const uintptr_t bank_end = bank + sizeof(g_mdrv_shadow_h7);
+
+    mdrv_reg_shim_reset();
+    mdrv_shadow_h7_reset();
+    mdrv_shadow_h7_attach();
+
+    /* RM0433 / vendored CMSIS: DMA2 = DMA1 + 0x400, DMAMUX1 = DMA1 + 0x800. */
+    MDRV_TEST_ASSERT_EQ_U32(0x400U, (uint32_t)(DMA2_BASE - DMA1_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x800U, (uint32_t)(DMAMUX1_BASE - DMA1_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x10U, (uint32_t)(DMA1_Stream0_BASE - DMA1_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x18U, (uint32_t)(DMA1_Stream1_BASE - DMA1_Stream0_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x10U + (7U * 0x18U), (uint32_t)(DMA1_Stream7_BASE - DMA1_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x10U + (7U * 0x18U), (uint32_t)(DMA2_Stream7_BASE - DMA2_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x3CU, (uint32_t)(DMAMUX1_Channel15_BASE - DMAMUX1_BASE));
+    MDRV_TEST_ASSERT_EQ_U32(0x80U, (uint32_t)(DMAMUX1_ChannelStatus_BASE - DMAMUX1_BASE));
+
+    MDRV_TEST_ASSERT_TRUE((RCC_BASE >= bank) && (RCC_BASE + sizeof(RCC_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((DMA1_BASE >= bank) && (DMA1_BASE + sizeof(DMA_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((DMA2_BASE >= bank) && (DMA2_BASE + sizeof(DMA_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((DMA2_Stream7_BASE >= bank) &&
+                          (DMA2_Stream7_BASE + sizeof(DMA_Stream_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((DMAMUX1_BASE >= bank) &&
+                          (DMAMUX1_BASE + sizeof(DMAMUX_Channel_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((DMAMUX1_ChannelStatus_BASE >= bank) &&
+                          (DMAMUX1_ChannelStatus_BASE + sizeof(DMAMUX_ChannelStatus_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((USART1_BASE >= bank) && (USART1_BASE + sizeof(USART_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((UART4_BASE >= bank) && (UART4_BASE + sizeof(USART_TypeDef) <= bank_end));
+    MDRV_TEST_ASSERT_TRUE((UART8_BASE >= bank) && (UART8_BASE + sizeof(USART_TypeDef) <= bank_end));
+
+    reg_write32(&host_word, 0x12345678U);
+    MDRV_TEST_ASSERT_EQ_U32(0xCAFEBABEU, host_word);
+    MDRV_TEST_ASSERT_EQ_U32(0U, reg_read32(&host_word));
+    reg_rmw32(&host_word, 0U, 0xFFFFFFFFU);
+    MDRV_TEST_ASSERT_EQ_U32(0xCAFEBABEU, host_word);
+    MDRV_TEST_ASSERT_EQ_SIZE(3U, mdrv_reg_shim_oob_count());
+    MDRV_TEST_ASSERT_EQ_SIZE(0U, mdrv_reg_shim_log_count());
+}
+
 int main(void) {
     const mdrv_test_case_t cases[] = {
         {"h7_rcc_all_uarts_and_absent_periphs", test_h7_rcc_all_uarts_and_absent_periphs},
@@ -263,6 +304,7 @@ int main(void) {
         {"h7_dmamux_trbuff_and_uart_dma_step", test_h7_dmamux_trbuff_and_uart_dma_step},
         {"h7_dma_programmed_ndtr_partial_rearm_and_circular",
          test_h7_dma_programmed_ndtr_partial_rearm_and_circular},
+        {"h7_shadow_layout_offsets_and_bounds", test_h7_shadow_layout_offsets_and_bounds},
     };
     return mdrv_test_run_all(cases, sizeof(cases) / sizeof(cases[0]), "shadow_h7_c11");
 }

@@ -151,11 +151,20 @@ typedef struct {
     __IO uint32_t PRESC;
 } USART_TypeDef;
 
+/* RM0433: DMA2 is 0x400 bytes after DMA1, DMAMUX1 is 0x800 bytes after DMA1,
+ * streams start at controller base + 0x10 with a 0x18-byte stride, and
+ * DMAMUX1_ChannelStatus sits at DMAMUX1_BASE + 0x80. */
+typedef struct {
+    DMA_TypeDef ctrl;
+    DMA_Stream_TypeDef stream[8];
+    uint8_t reserved[0x400U - sizeof(DMA_TypeDef) - (8U * sizeof(DMA_Stream_TypeDef))];
+} mdrv_shadow_h7_dma_block_t;
+
 typedef struct {
     RCC_TypeDef rcc;
-    DMA_TypeDef dma[2];
-    DMA_Stream_TypeDef dma_stream[2][8];
+    mdrv_shadow_h7_dma_block_t dma_block[2];
     DMAMUX_Channel_TypeDef dmamux1_ch[16];
+    uint32_t dmamux1_reserved[16]; /* pads ChannelStatus to DMAMUX1_BASE + 0x80 */
     DMAMUX_ChannelStatus_TypeDef dmamux1_status;
     /* [0]=USART1, [1]=USART2, [2]=USART3, [3]=UART4, [4]=UART5, [5]=USART6, [6]=UART7, [7]=UART8 */
     USART_TypeDef usart[8];
@@ -164,24 +173,24 @@ typedef struct {
 extern mdrv_shadow_h7_bank_t g_mdrv_shadow_h7;
 
 #define RCC_BASE                   ((uintptr_t)(&g_mdrv_shadow_h7.rcc))
-#define DMA1_BASE                  ((uintptr_t)(&g_mdrv_shadow_h7.dma[0]))
-#define DMA2_BASE                  ((uintptr_t)(&g_mdrv_shadow_h7.dma[1]))
-#define DMA1_Stream0_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[0][0]))
-#define DMA1_Stream1_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[0][1]))
-#define DMA1_Stream2_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[0][2]))
-#define DMA1_Stream3_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[0][3]))
-#define DMA1_Stream4_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[0][4]))
-#define DMA1_Stream5_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[0][5]))
-#define DMA1_Stream6_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[0][6]))
-#define DMA1_Stream7_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[0][7]))
-#define DMA2_Stream0_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[1][0]))
-#define DMA2_Stream1_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[1][1]))
-#define DMA2_Stream2_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[1][2]))
-#define DMA2_Stream3_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[1][3]))
-#define DMA2_Stream4_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[1][4]))
-#define DMA2_Stream5_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[1][5]))
-#define DMA2_Stream6_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[1][6]))
-#define DMA2_Stream7_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_stream[1][7]))
+#define DMA1_BASE                  ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[0].ctrl))
+#define DMA2_BASE                  ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[1].ctrl))
+#define DMA1_Stream0_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[0].stream[0]))
+#define DMA1_Stream1_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[0].stream[1]))
+#define DMA1_Stream2_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[0].stream[2]))
+#define DMA1_Stream3_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[0].stream[3]))
+#define DMA1_Stream4_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[0].stream[4]))
+#define DMA1_Stream5_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[0].stream[5]))
+#define DMA1_Stream6_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[0].stream[6]))
+#define DMA1_Stream7_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[0].stream[7]))
+#define DMA2_Stream0_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[1].stream[0]))
+#define DMA2_Stream1_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[1].stream[1]))
+#define DMA2_Stream2_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[1].stream[2]))
+#define DMA2_Stream3_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[1].stream[3]))
+#define DMA2_Stream4_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[1].stream[4]))
+#define DMA2_Stream5_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[1].stream[5]))
+#define DMA2_Stream6_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[1].stream[6]))
+#define DMA2_Stream7_BASE          ((uintptr_t)(&g_mdrv_shadow_h7.dma_block[1].stream[7]))
 #define DMAMUX1_BASE               ((uintptr_t)(&g_mdrv_shadow_h7.dmamux1_ch[0]))
 #define DMAMUX1_Channel0_BASE      ((uintptr_t)(&g_mdrv_shadow_h7.dmamux1_ch[0]))
 #define DMAMUX1_Channel1_BASE      ((uintptr_t)(&g_mdrv_shadow_h7.dmamux1_ch[1]))
@@ -210,24 +219,24 @@ extern mdrv_shadow_h7_bank_t g_mdrv_shadow_h7;
 #define UART8_BASE                 ((uintptr_t)(&g_mdrv_shadow_h7.usart[7]))
 
 #define RCC                   (&g_mdrv_shadow_h7.rcc)
-#define DMA1                  (&g_mdrv_shadow_h7.dma[0])
-#define DMA2                  (&g_mdrv_shadow_h7.dma[1])
-#define DMA1_Stream0          (&g_mdrv_shadow_h7.dma_stream[0][0])
-#define DMA1_Stream1          (&g_mdrv_shadow_h7.dma_stream[0][1])
-#define DMA1_Stream2          (&g_mdrv_shadow_h7.dma_stream[0][2])
-#define DMA1_Stream3          (&g_mdrv_shadow_h7.dma_stream[0][3])
-#define DMA1_Stream4          (&g_mdrv_shadow_h7.dma_stream[0][4])
-#define DMA1_Stream5          (&g_mdrv_shadow_h7.dma_stream[0][5])
-#define DMA1_Stream6          (&g_mdrv_shadow_h7.dma_stream[0][6])
-#define DMA1_Stream7          (&g_mdrv_shadow_h7.dma_stream[0][7])
-#define DMA2_Stream0          (&g_mdrv_shadow_h7.dma_stream[1][0])
-#define DMA2_Stream1          (&g_mdrv_shadow_h7.dma_stream[1][1])
-#define DMA2_Stream2          (&g_mdrv_shadow_h7.dma_stream[1][2])
-#define DMA2_Stream3          (&g_mdrv_shadow_h7.dma_stream[1][3])
-#define DMA2_Stream4          (&g_mdrv_shadow_h7.dma_stream[1][4])
-#define DMA2_Stream5          (&g_mdrv_shadow_h7.dma_stream[1][5])
-#define DMA2_Stream6          (&g_mdrv_shadow_h7.dma_stream[1][6])
-#define DMA2_Stream7          (&g_mdrv_shadow_h7.dma_stream[1][7])
+#define DMA1                  (&g_mdrv_shadow_h7.dma_block[0].ctrl)
+#define DMA2                  (&g_mdrv_shadow_h7.dma_block[1].ctrl)
+#define DMA1_Stream0          (&g_mdrv_shadow_h7.dma_block[0].stream[0])
+#define DMA1_Stream1          (&g_mdrv_shadow_h7.dma_block[0].stream[1])
+#define DMA1_Stream2          (&g_mdrv_shadow_h7.dma_block[0].stream[2])
+#define DMA1_Stream3          (&g_mdrv_shadow_h7.dma_block[0].stream[3])
+#define DMA1_Stream4          (&g_mdrv_shadow_h7.dma_block[0].stream[4])
+#define DMA1_Stream5          (&g_mdrv_shadow_h7.dma_block[0].stream[5])
+#define DMA1_Stream6          (&g_mdrv_shadow_h7.dma_block[0].stream[6])
+#define DMA1_Stream7          (&g_mdrv_shadow_h7.dma_block[0].stream[7])
+#define DMA2_Stream0          (&g_mdrv_shadow_h7.dma_block[1].stream[0])
+#define DMA2_Stream1          (&g_mdrv_shadow_h7.dma_block[1].stream[1])
+#define DMA2_Stream2          (&g_mdrv_shadow_h7.dma_block[1].stream[2])
+#define DMA2_Stream3          (&g_mdrv_shadow_h7.dma_block[1].stream[3])
+#define DMA2_Stream4          (&g_mdrv_shadow_h7.dma_block[1].stream[4])
+#define DMA2_Stream5          (&g_mdrv_shadow_h7.dma_block[1].stream[5])
+#define DMA2_Stream6          (&g_mdrv_shadow_h7.dma_block[1].stream[6])
+#define DMA2_Stream7          (&g_mdrv_shadow_h7.dma_block[1].stream[7])
 #define DMAMUX1_Channel0      (&g_mdrv_shadow_h7.dmamux1_ch[0])
 #define DMAMUX1_Channel1      (&g_mdrv_shadow_h7.dmamux1_ch[1])
 #define DMAMUX1_Channel2      (&g_mdrv_shadow_h7.dmamux1_ch[2])
@@ -514,6 +523,256 @@ extern mdrv_shadow_h7_bank_t g_mdrv_shadow_h7;
 
 #define USART_PRESC_PRESCALER_Pos (0U)
 #define USART_PRESC_PRESCALER_Msk (0xFUL << USART_PRESC_PRESCALER_Pos)
+
+/* Bit aliases and field values verified against vendored CMSIS (STM32H743). */
+#define DMA_SxCR_MBURST DMA_SxCR_MBURST_Msk
+#define DMA_SxCR_MBURST_0 (0x1UL << DMA_SxCR_MBURST_Pos)
+#define DMA_SxCR_MBURST_1 (0x2UL << DMA_SxCR_MBURST_Pos)
+#define DMA_SxCR_PBURST DMA_SxCR_PBURST_Msk
+#define DMA_SxCR_PBURST_0 (0x1UL << DMA_SxCR_PBURST_Pos)
+#define DMA_SxCR_PBURST_1 (0x2UL << DMA_SxCR_PBURST_Pos)
+#define DMA_SxCR_TRBUFF DMA_SxCR_TRBUFF_Msk
+#define DMA_SxCR_CT DMA_SxCR_CT_Msk
+#define DMA_SxCR_DBM DMA_SxCR_DBM_Msk
+#define DMA_SxCR_PL DMA_SxCR_PL_Msk
+#define DMA_SxCR_PL_0 (0x1UL << DMA_SxCR_PL_Pos)
+#define DMA_SxCR_PL_1 (0x2UL << DMA_SxCR_PL_Pos)
+#define DMA_SxCR_PINCOS DMA_SxCR_PINCOS_Msk
+#define DMA_SxCR_MSIZE DMA_SxCR_MSIZE_Msk
+#define DMA_SxCR_MSIZE_0 (0x1UL << DMA_SxCR_MSIZE_Pos)
+#define DMA_SxCR_MSIZE_1 (0x2UL << DMA_SxCR_MSIZE_Pos)
+#define DMA_SxCR_PSIZE DMA_SxCR_PSIZE_Msk
+#define DMA_SxCR_PSIZE_0 (0x1UL << DMA_SxCR_PSIZE_Pos)
+#define DMA_SxCR_PSIZE_1 (0x2UL << DMA_SxCR_PSIZE_Pos)
+#define DMA_SxCR_MINC DMA_SxCR_MINC_Msk
+#define DMA_SxCR_PINC DMA_SxCR_PINC_Msk
+#define DMA_SxCR_CIRC DMA_SxCR_CIRC_Msk
+#define DMA_SxCR_DIR DMA_SxCR_DIR_Msk
+#define DMA_SxCR_DIR_0 (0x1UL << DMA_SxCR_DIR_Pos)
+#define DMA_SxCR_DIR_1 (0x2UL << DMA_SxCR_DIR_Pos)
+#define DMA_SxCR_PFCTRL DMA_SxCR_PFCTRL_Msk
+#define DMA_SxCR_TCIE DMA_SxCR_TCIE_Msk
+#define DMA_SxCR_HTIE DMA_SxCR_HTIE_Msk
+#define DMA_SxCR_TEIE DMA_SxCR_TEIE_Msk
+#define DMA_SxCR_DMEIE DMA_SxCR_DMEIE_Msk
+#define DMA_SxFCR_FEIE DMA_SxFCR_FEIE_Msk
+#define DMA_SxFCR_FS DMA_SxFCR_FS_Msk
+#define DMA_SxFCR_FS_0 (0x1UL << DMA_SxFCR_FS_Pos)
+#define DMA_SxFCR_FS_1 (0x2UL << DMA_SxFCR_FS_Pos)
+#define DMA_SxFCR_FS_2 (0x4UL << DMA_SxFCR_FS_Pos)
+#define DMA_SxFCR_DMDIS DMA_SxFCR_DMDIS_Msk
+#define DMA_SxFCR_FTH DMA_SxFCR_FTH_Msk
+#define DMA_SxFCR_FTH_0 (0x1UL << DMA_SxFCR_FTH_Pos)
+#define DMA_SxFCR_FTH_1 (0x2UL << DMA_SxFCR_FTH_Pos)
+#define DMAMUX_CxCR_DMAREQ_ID DMAMUX_CxCR_DMAREQ_ID_Msk
+#define DMAMUX_CxCR_DMAREQ_ID_0 (0x01UL << DMAMUX_CxCR_DMAREQ_ID_Pos)
+#define DMAMUX_CxCR_DMAREQ_ID_1 (0x02UL << DMAMUX_CxCR_DMAREQ_ID_Pos)
+#define DMAMUX_CxCR_DMAREQ_ID_2 (0x04UL << DMAMUX_CxCR_DMAREQ_ID_Pos)
+#define DMAMUX_CxCR_DMAREQ_ID_3 (0x08UL << DMAMUX_CxCR_DMAREQ_ID_Pos)
+#define DMAMUX_CxCR_DMAREQ_ID_4 (0x10UL << DMAMUX_CxCR_DMAREQ_ID_Pos)
+#define DMAMUX_CxCR_DMAREQ_ID_5 (0x20UL << DMAMUX_CxCR_DMAREQ_ID_Pos)
+#define DMAMUX_CxCR_DMAREQ_ID_6 (0x40UL << DMAMUX_CxCR_DMAREQ_ID_Pos)
+#define DMAMUX_CxCR_DMAREQ_ID_7 (0x80UL << DMAMUX_CxCR_DMAREQ_ID_Pos)
+#define DMAMUX_CxCR_SOIE DMAMUX_CxCR_SOIE_Msk
+#define DMAMUX_CxCR_EGE DMAMUX_CxCR_EGE_Msk
+#define DMAMUX_CxCR_SE DMAMUX_CxCR_SE_Msk
+#define DMAMUX_CxCR_SPOL DMAMUX_CxCR_SPOL_Msk
+#define DMAMUX_CxCR_SPOL_0 (0x1UL << DMAMUX_CxCR_SPOL_Pos)
+#define DMAMUX_CxCR_SPOL_1 (0x2UL << DMAMUX_CxCR_SPOL_Pos)
+#define DMAMUX_CxCR_NBREQ DMAMUX_CxCR_NBREQ_Msk
+#define DMAMUX_CxCR_NBREQ_0 (0x01UL << DMAMUX_CxCR_NBREQ_Pos)
+#define DMAMUX_CxCR_NBREQ_1 (0x02UL << DMAMUX_CxCR_NBREQ_Pos)
+#define DMAMUX_CxCR_NBREQ_2 (0x04UL << DMAMUX_CxCR_NBREQ_Pos)
+#define DMAMUX_CxCR_NBREQ_3 (0x08UL << DMAMUX_CxCR_NBREQ_Pos)
+#define DMAMUX_CxCR_NBREQ_4 (0x10UL << DMAMUX_CxCR_NBREQ_Pos)
+#define RCC_AHB1ENR_DMA1EN_Msk (0x1UL << RCC_AHB1ENR_DMA1EN_Pos)
+#define RCC_AHB1ENR_DMA1EN RCC_AHB1ENR_DMA1EN_Msk
+#define RCC_AHB1ENR_DMA2EN_Msk (0x1UL << RCC_AHB1ENR_DMA2EN_Pos)
+#define RCC_AHB1ENR_DMA2EN RCC_AHB1ENR_DMA2EN_Msk
+#define RCC_AHB4ENR_GPIOAEN_Msk (0x1UL << RCC_AHB4ENR_GPIOAEN_Pos)
+#define RCC_AHB4ENR_GPIOAEN RCC_AHB4ENR_GPIOAEN_Msk
+#define RCC_AHB4ENR_GPIOBEN_Msk (0x1UL << RCC_AHB4ENR_GPIOBEN_Pos)
+#define RCC_AHB4ENR_GPIOBEN RCC_AHB4ENR_GPIOBEN_Msk
+#define RCC_AHB4ENR_GPIOCEN_Msk (0x1UL << RCC_AHB4ENR_GPIOCEN_Pos)
+#define RCC_AHB4ENR_GPIOCEN RCC_AHB4ENR_GPIOCEN_Msk
+#define RCC_AHB4ENR_GPIODEN_Msk (0x1UL << RCC_AHB4ENR_GPIODEN_Pos)
+#define RCC_AHB4ENR_GPIODEN RCC_AHB4ENR_GPIODEN_Msk
+#define RCC_AHB4ENR_GPIOEEN_Msk (0x1UL << RCC_AHB4ENR_GPIOEEN_Pos)
+#define RCC_AHB4ENR_GPIOEEN RCC_AHB4ENR_GPIOEEN_Msk
+#define RCC_AHB4ENR_GPIOFEN_Msk (0x1UL << RCC_AHB4ENR_GPIOFEN_Pos)
+#define RCC_AHB4ENR_GPIOFEN RCC_AHB4ENR_GPIOFEN_Msk
+#define RCC_AHB4ENR_GPIOGEN_Msk (0x1UL << RCC_AHB4ENR_GPIOGEN_Pos)
+#define RCC_AHB4ENR_GPIOGEN RCC_AHB4ENR_GPIOGEN_Msk
+#define RCC_AHB4ENR_GPIOHEN_Msk (0x1UL << RCC_AHB4ENR_GPIOHEN_Pos)
+#define RCC_AHB4ENR_GPIOHEN RCC_AHB4ENR_GPIOHEN_Msk
+#define RCC_AHB4ENR_GPIOIEN_Msk (0x1UL << RCC_AHB4ENR_GPIOIEN_Pos)
+#define RCC_AHB4ENR_GPIOIEN RCC_AHB4ENR_GPIOIEN_Msk
+#define RCC_AHB4ENR_GPIOJEN_Msk (0x1UL << RCC_AHB4ENR_GPIOJEN_Pos)
+#define RCC_AHB4ENR_GPIOJEN RCC_AHB4ENR_GPIOJEN_Msk
+#define RCC_AHB4ENR_GPIOKEN_Msk (0x1UL << RCC_AHB4ENR_GPIOKEN_Pos)
+#define RCC_AHB4ENR_GPIOKEN RCC_AHB4ENR_GPIOKEN_Msk
+#define RCC_AHB4ENR_BDMAEN_Msk (0x1UL << RCC_AHB4ENR_BDMAEN_Pos)
+#define RCC_AHB4ENR_BDMAEN RCC_AHB4ENR_BDMAEN_Msk
+#define RCC_APB1LENR_SPI2EN_Msk (0x1UL << RCC_APB1LENR_SPI2EN_Pos)
+#define RCC_APB1LENR_SPI2EN RCC_APB1LENR_SPI2EN_Msk
+#define RCC_APB1LENR_SPI3EN_Msk (0x1UL << RCC_APB1LENR_SPI3EN_Pos)
+#define RCC_APB1LENR_SPI3EN RCC_APB1LENR_SPI3EN_Msk
+#define RCC_APB1LENR_USART2EN_Msk (0x1UL << RCC_APB1LENR_USART2EN_Pos)
+#define RCC_APB1LENR_USART2EN RCC_APB1LENR_USART2EN_Msk
+#define RCC_APB1LENR_USART3EN_Msk (0x1UL << RCC_APB1LENR_USART3EN_Pos)
+#define RCC_APB1LENR_USART3EN RCC_APB1LENR_USART3EN_Msk
+#define RCC_APB1LENR_UART4EN_Msk (0x1UL << RCC_APB1LENR_UART4EN_Pos)
+#define RCC_APB1LENR_UART4EN RCC_APB1LENR_UART4EN_Msk
+#define RCC_APB1LENR_UART5EN_Msk (0x1UL << RCC_APB1LENR_UART5EN_Pos)
+#define RCC_APB1LENR_UART5EN RCC_APB1LENR_UART5EN_Msk
+#define RCC_APB1LENR_I2C1EN_Msk (0x1UL << RCC_APB1LENR_I2C1EN_Pos)
+#define RCC_APB1LENR_I2C1EN RCC_APB1LENR_I2C1EN_Msk
+#define RCC_APB1LENR_I2C2EN_Msk (0x1UL << RCC_APB1LENR_I2C2EN_Pos)
+#define RCC_APB1LENR_I2C2EN RCC_APB1LENR_I2C2EN_Msk
+#define RCC_APB1LENR_I2C3EN_Msk (0x1UL << RCC_APB1LENR_I2C3EN_Pos)
+#define RCC_APB1LENR_I2C3EN RCC_APB1LENR_I2C3EN_Msk
+#define RCC_APB1LENR_UART7EN_Msk (0x1UL << RCC_APB1LENR_UART7EN_Pos)
+#define RCC_APB1LENR_UART7EN RCC_APB1LENR_UART7EN_Msk
+#define RCC_APB1LENR_UART8EN_Msk (0x1UL << RCC_APB1LENR_UART8EN_Pos)
+#define RCC_APB1LENR_UART8EN RCC_APB1LENR_UART8EN_Msk
+#define RCC_APB1HENR_FDCANEN_Msk (0x1UL << RCC_APB1HENR_FDCANEN_Pos)
+#define RCC_APB1HENR_FDCANEN RCC_APB1HENR_FDCANEN_Msk
+#define RCC_APB2ENR_USART1EN_Msk (0x1UL << RCC_APB2ENR_USART1EN_Pos)
+#define RCC_APB2ENR_USART1EN RCC_APB2ENR_USART1EN_Msk
+#define RCC_APB2ENR_USART6EN_Msk (0x1UL << RCC_APB2ENR_USART6EN_Pos)
+#define RCC_APB2ENR_USART6EN RCC_APB2ENR_USART6EN_Msk
+#define RCC_APB2ENR_SPI1EN_Msk (0x1UL << RCC_APB2ENR_SPI1EN_Pos)
+#define RCC_APB2ENR_SPI1EN RCC_APB2ENR_SPI1EN_Msk
+#define RCC_APB2ENR_SPI4EN_Msk (0x1UL << RCC_APB2ENR_SPI4EN_Pos)
+#define RCC_APB2ENR_SPI4EN RCC_APB2ENR_SPI4EN_Msk
+#define RCC_APB2ENR_SPI5EN_Msk (0x1UL << RCC_APB2ENR_SPI5EN_Pos)
+#define RCC_APB2ENR_SPI5EN RCC_APB2ENR_SPI5EN_Msk
+#define RCC_APB4ENR_SYSCFGEN_Msk (0x1UL << RCC_APB4ENR_SYSCFGEN_Pos)
+#define RCC_APB4ENR_SYSCFGEN RCC_APB4ENR_SYSCFGEN_Msk
+#define RCC_APB4ENR_SPI6EN_Msk (0x1UL << RCC_APB4ENR_SPI6EN_Pos)
+#define RCC_APB4ENR_SPI6EN RCC_APB4ENR_SPI6EN_Msk
+#define RCC_APB4ENR_I2C4EN_Msk (0x1UL << RCC_APB4ENR_I2C4EN_Pos)
+#define RCC_APB4ENR_I2C4EN RCC_APB4ENR_I2C4EN_Msk
+#define RCC_AHB1RSTR_DMA1RST_Msk (0x1UL << RCC_AHB1RSTR_DMA1RST_Pos)
+#define RCC_AHB1RSTR_DMA1RST RCC_AHB1RSTR_DMA1RST_Msk
+#define RCC_AHB1RSTR_DMA2RST_Msk (0x1UL << RCC_AHB1RSTR_DMA2RST_Pos)
+#define RCC_AHB1RSTR_DMA2RST RCC_AHB1RSTR_DMA2RST_Msk
+#define RCC_AHB4RSTR_GPIOARST_Msk (0x1UL << RCC_AHB4RSTR_GPIOARST_Pos)
+#define RCC_AHB4RSTR_GPIOARST RCC_AHB4RSTR_GPIOARST_Msk
+#define RCC_AHB4RSTR_GPIOBRST_Msk (0x1UL << RCC_AHB4RSTR_GPIOBRST_Pos)
+#define RCC_AHB4RSTR_GPIOBRST RCC_AHB4RSTR_GPIOBRST_Msk
+#define RCC_AHB4RSTR_GPIOCRST_Msk (0x1UL << RCC_AHB4RSTR_GPIOCRST_Pos)
+#define RCC_AHB4RSTR_GPIOCRST RCC_AHB4RSTR_GPIOCRST_Msk
+#define RCC_AHB4RSTR_GPIODRST_Msk (0x1UL << RCC_AHB4RSTR_GPIODRST_Pos)
+#define RCC_AHB4RSTR_GPIODRST RCC_AHB4RSTR_GPIODRST_Msk
+#define RCC_AHB4RSTR_GPIOERST_Msk (0x1UL << RCC_AHB4RSTR_GPIOERST_Pos)
+#define RCC_AHB4RSTR_GPIOERST RCC_AHB4RSTR_GPIOERST_Msk
+#define RCC_AHB4RSTR_GPIOFRST_Msk (0x1UL << RCC_AHB4RSTR_GPIOFRST_Pos)
+#define RCC_AHB4RSTR_GPIOFRST RCC_AHB4RSTR_GPIOFRST_Msk
+#define RCC_AHB4RSTR_GPIOGRST_Msk (0x1UL << RCC_AHB4RSTR_GPIOGRST_Pos)
+#define RCC_AHB4RSTR_GPIOGRST RCC_AHB4RSTR_GPIOGRST_Msk
+#define RCC_AHB4RSTR_GPIOHRST_Msk (0x1UL << RCC_AHB4RSTR_GPIOHRST_Pos)
+#define RCC_AHB4RSTR_GPIOHRST RCC_AHB4RSTR_GPIOHRST_Msk
+#define RCC_AHB4RSTR_GPIOIRST_Msk (0x1UL << RCC_AHB4RSTR_GPIOIRST_Pos)
+#define RCC_AHB4RSTR_GPIOIRST RCC_AHB4RSTR_GPIOIRST_Msk
+#define RCC_AHB4RSTR_GPIOJRST_Msk (0x1UL << RCC_AHB4RSTR_GPIOJRST_Pos)
+#define RCC_AHB4RSTR_GPIOJRST RCC_AHB4RSTR_GPIOJRST_Msk
+#define RCC_AHB4RSTR_GPIOKRST_Msk (0x1UL << RCC_AHB4RSTR_GPIOKRST_Pos)
+#define RCC_AHB4RSTR_GPIOKRST RCC_AHB4RSTR_GPIOKRST_Msk
+#define RCC_AHB4RSTR_BDMARST_Msk (0x1UL << RCC_AHB4RSTR_BDMARST_Pos)
+#define RCC_AHB4RSTR_BDMARST RCC_AHB4RSTR_BDMARST_Msk
+#define RCC_APB1LRSTR_SPI2RST_Msk (0x1UL << RCC_APB1LRSTR_SPI2RST_Pos)
+#define RCC_APB1LRSTR_SPI2RST RCC_APB1LRSTR_SPI2RST_Msk
+#define RCC_APB1LRSTR_SPI3RST_Msk (0x1UL << RCC_APB1LRSTR_SPI3RST_Pos)
+#define RCC_APB1LRSTR_SPI3RST RCC_APB1LRSTR_SPI3RST_Msk
+#define RCC_APB1LRSTR_USART2RST_Msk (0x1UL << RCC_APB1LRSTR_USART2RST_Pos)
+#define RCC_APB1LRSTR_USART2RST RCC_APB1LRSTR_USART2RST_Msk
+#define RCC_APB1LRSTR_USART3RST_Msk (0x1UL << RCC_APB1LRSTR_USART3RST_Pos)
+#define RCC_APB1LRSTR_USART3RST RCC_APB1LRSTR_USART3RST_Msk
+#define RCC_APB1LRSTR_UART4RST_Msk (0x1UL << RCC_APB1LRSTR_UART4RST_Pos)
+#define RCC_APB1LRSTR_UART4RST RCC_APB1LRSTR_UART4RST_Msk
+#define RCC_APB1LRSTR_UART5RST_Msk (0x1UL << RCC_APB1LRSTR_UART5RST_Pos)
+#define RCC_APB1LRSTR_UART5RST RCC_APB1LRSTR_UART5RST_Msk
+#define RCC_APB1LRSTR_I2C1RST_Msk (0x1UL << RCC_APB1LRSTR_I2C1RST_Pos)
+#define RCC_APB1LRSTR_I2C1RST RCC_APB1LRSTR_I2C1RST_Msk
+#define RCC_APB1LRSTR_I2C2RST_Msk (0x1UL << RCC_APB1LRSTR_I2C2RST_Pos)
+#define RCC_APB1LRSTR_I2C2RST RCC_APB1LRSTR_I2C2RST_Msk
+#define RCC_APB1LRSTR_I2C3RST_Msk (0x1UL << RCC_APB1LRSTR_I2C3RST_Pos)
+#define RCC_APB1LRSTR_I2C3RST RCC_APB1LRSTR_I2C3RST_Msk
+#define RCC_APB1LRSTR_UART7RST_Msk (0x1UL << RCC_APB1LRSTR_UART7RST_Pos)
+#define RCC_APB1LRSTR_UART7RST RCC_APB1LRSTR_UART7RST_Msk
+#define RCC_APB1LRSTR_UART8RST_Msk (0x1UL << RCC_APB1LRSTR_UART8RST_Pos)
+#define RCC_APB1LRSTR_UART8RST RCC_APB1LRSTR_UART8RST_Msk
+#define RCC_APB1HRSTR_FDCANRST_Msk (0x1UL << RCC_APB1HRSTR_FDCANRST_Pos)
+#define RCC_APB1HRSTR_FDCANRST RCC_APB1HRSTR_FDCANRST_Msk
+#define RCC_APB2RSTR_USART1RST_Msk (0x1UL << RCC_APB2RSTR_USART1RST_Pos)
+#define RCC_APB2RSTR_USART1RST RCC_APB2RSTR_USART1RST_Msk
+#define RCC_APB2RSTR_USART6RST_Msk (0x1UL << RCC_APB2RSTR_USART6RST_Pos)
+#define RCC_APB2RSTR_USART6RST RCC_APB2RSTR_USART6RST_Msk
+#define RCC_APB2RSTR_SPI1RST_Msk (0x1UL << RCC_APB2RSTR_SPI1RST_Pos)
+#define RCC_APB2RSTR_SPI1RST RCC_APB2RSTR_SPI1RST_Msk
+#define RCC_APB2RSTR_SPI4RST_Msk (0x1UL << RCC_APB2RSTR_SPI4RST_Pos)
+#define RCC_APB2RSTR_SPI4RST RCC_APB2RSTR_SPI4RST_Msk
+#define RCC_APB2RSTR_SPI5RST_Msk (0x1UL << RCC_APB2RSTR_SPI5RST_Pos)
+#define RCC_APB2RSTR_SPI5RST RCC_APB2RSTR_SPI5RST_Msk
+#define RCC_APB4RSTR_SYSCFGRST_Msk (0x1UL << RCC_APB4RSTR_SYSCFGRST_Pos)
+#define RCC_APB4RSTR_SYSCFGRST RCC_APB4RSTR_SYSCFGRST_Msk
+#define RCC_APB4RSTR_SPI6RST_Msk (0x1UL << RCC_APB4RSTR_SPI6RST_Pos)
+#define RCC_APB4RSTR_SPI6RST RCC_APB4RSTR_SPI6RST_Msk
+#define RCC_APB4RSTR_I2C4RST_Msk (0x1UL << RCC_APB4RSTR_I2C4RST_Pos)
+#define RCC_APB4RSTR_I2C4RST RCC_APB4RSTR_I2C4RST_Msk
+#define USART_CR1_UESM_Msk (0x1UL << USART_CR1_UESM_Pos)
+#define USART_CR1_UESM USART_CR1_UESM_Msk
+#define USART_CR1_IDLEIE USART_CR1_IDLEIE_Msk
+#define USART_CR1_TCIE USART_CR1_TCIE_Msk
+#define USART_CR1_PEIE USART_CR1_PEIE_Msk
+#define USART_CR1_PS USART_CR1_PS_Msk
+#define USART_CR1_PCE USART_CR1_PCE_Msk
+#define USART_CR1_WAKE_Msk (0x1UL << USART_CR1_WAKE_Pos)
+#define USART_CR1_WAKE USART_CR1_WAKE_Msk
+#define USART_CR1_M USART_CR1_M_Msk
+#define USART_CR1_M0 USART_CR1_M0_Msk
+#define USART_CR1_MME_Msk (0x1UL << USART_CR1_MME_Pos)
+#define USART_CR1_MME USART_CR1_MME_Msk
+#define USART_CR1_CMIE_Msk (0x1UL << USART_CR1_CMIE_Pos)
+#define USART_CR1_CMIE USART_CR1_CMIE_Msk
+#define USART_CR1_M1 USART_CR1_M1_Msk
+#define USART_CR2_STOP USART_CR2_STOP_Msk
+#define USART_CR2_STOP_0 (0x1UL << USART_CR2_STOP_Pos)
+#define USART_CR2_STOP_1 (0x2UL << USART_CR2_STOP_Pos)
+#define USART_CR3_EIE USART_CR3_EIE_Msk
+#define USART_CR3_DMAR USART_CR3_DMAR_Msk
+#define USART_CR3_DMAT USART_CR3_DMAT_Msk
+#define USART_CR3_RTSE_Msk (0x1UL << USART_CR3_RTSE_Pos)
+#define USART_CR3_RTSE USART_CR3_RTSE_Msk
+#define USART_CR3_CTSE_Msk (0x1UL << USART_CR3_CTSE_Pos)
+#define USART_CR3_CTSE USART_CR3_CTSE_Msk
+#define USART_CR3_CTSIE_Msk (0x1UL << USART_CR3_CTSIE_Pos)
+#define USART_CR3_CTSIE USART_CR3_CTSIE_Msk
+#define USART_CR3_ONEBIT_Msk (0x1UL << USART_CR3_ONEBIT_Pos)
+#define USART_CR3_ONEBIT USART_CR3_ONEBIT_Msk
+#define USART_RQR_RXFRQ USART_RQR_RXFRQ_Msk
+#define USART_RQR_TXFRQ USART_RQR_TXFRQ_Msk
+#define USART_ISR_BUSY USART_ISR_BUSY_Msk
+#define USART_ISR_TEACK USART_ISR_TEACK_Msk
+#define USART_ISR_REACK USART_ISR_REACK_Msk
+#define USART_ICR_PECF USART_ICR_PECF_Msk
+#define USART_ICR_FECF USART_ICR_FECF_Msk
+#define USART_ICR_NECF USART_ICR_NECF_Msk
+#define USART_ICR_ORECF USART_ICR_ORECF_Msk
+#define USART_ICR_IDLECF USART_ICR_IDLECF_Msk
+#define USART_ICR_TCCF USART_ICR_TCCF_Msk
+#define USART_ICR_LBDCF USART_ICR_LBDCF_Msk
+#define USART_ICR_CTSCF USART_ICR_CTSCF_Msk
+#define USART_ICR_RTOCF USART_ICR_RTOCF_Msk
+#define USART_ICR_EOBCF USART_ICR_EOBCF_Msk
+#define USART_ICR_CMCF USART_ICR_CMCF_Msk
+#define USART_ICR_WUCF USART_ICR_WUCF_Msk
+#define USART_PRESC_PRESCALER USART_PRESC_PRESCALER_Msk
+#define USART_PRESC_PRESCALER_0 (0x1UL << USART_PRESC_PRESCALER_Pos)
+#define USART_PRESC_PRESCALER_1 (0x2UL << USART_PRESC_PRESCALER_Pos)
+#define USART_PRESC_PRESCALER_2 (0x4UL << USART_PRESC_PRESCALER_Pos)
+#define USART_PRESC_PRESCALER_3 (0x8UL << USART_PRESC_PRESCALER_Pos)
 
 #ifdef __cplusplus
 }
