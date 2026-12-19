@@ -123,22 +123,37 @@ void mdrv_dma_port_irq_disable(mdrv_dma_port_state_t *ps);
  * NVIC line is masked and flags are still cleared best effort. */
 mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms);
 
-/* ISR-side terminal flag inspection. Reads the channel/stream status flags,
- * clears the terminal flags for this channel/stream (individual
- * TC/HT/TE/DME/FE bits; on F1 never CGIF while the channel is active per
- * ES096 §2.4.1) and returns:
- *   false — no terminal event (spurious IRQ, or circular-mode wrap: the
+/* ISR-side terminal flag inspection and deferred-completion handshake.
+ * Reads the channel/stream status flags, may mask the NVIC line / clear EN
+ * (never blocks and never waits/polls in a loop: this is also called from the
+ * 1 ms SysTick deferred-DMA tick) and returns:
+ *   true  — a real terminal event is delivered now with *out_status =
+ *           MDRV_OK on TC (non-circular) or MDRV_ERR_DMA on TE/DME/FE. The
+ *           backend disables the channel's IRQ and clears EN/flags as needed
+ *           so no further terminal event fires; a retry after a deferral
+ *           returns true with MDRV_OK or MDRV_ERR_DMA exactly once.
+ *   false — no terminal event: spurious IRQ, HT-only, or circular wrap. The
  *           backend clears TCIF/HTIF re-arm flags and keeps the channel
- *           running, dma.h circular RX repeats on wrap);
- *   true  — terminal event with *out_status = MDRV_OK on TC (non-circular) or
- *           MDRV_ERR_DMA on TE/DME/FE. The backend disables the channel's
- *           IRQ and clears EN when needed so no further terminal event fires.
- * Must not block. */
+ *           running (circular RX repeats on wrap); *out_status is left
+ *           MDRV_OK (the core initializes it to MDRV_OK before every call).
+ *   false AND *out_status = MDRV_ERR_TIMEOUT — a real terminal event (TC or
+ *           TE/DME/FE) was observed but is DEFERRED because the channel/
+ *           stream EN bit is still set (hardware may still access the
+ *           buffer). This is the only out-of-band deferral signal: the
+ *           backend masks the IRQ and must remember the terminal status in
+ *           *ps (or its hardware flags) so a later retry of this function
+ *           returns true with the original status exactly once after EN
+ *           reads 0. The core marks the active handle deferred and retries
+ *           it from mdrv_dma_deferred_tick() once per tick until EN clears;
+ *           abort/deinit/start cancel the handle marker and stop the channel. */
 bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status);
 
 /* Called once per iteration of the portable blocking wait loops.
- * Target backends: no-op / compiler barrier (IPS drive progress). Host fakes
- * may synchronously raise mdrv_dma_irq_handler(). */
+ * Target backends: no-op / compiler barrier (interrupts drive progress). Host
+ * fakes may synchronously raise mdrv_dma_irq_handler(). Deferred terminal
+ * events (irq_ack returned false with MDRV_ERR_TIMEOUT) are retried by the
+ * BSP SysTick hook mdrv_dma_deferred_tick() (implemented in src/dma/dma.c,
+ * declared in core/irq_bindings.h), not synthesized from this hook. */
 void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps);
 
 /* Cache maintenance (M7 D-cache via src/port/common/cache.h; no-op on M3/M4).

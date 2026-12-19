@@ -191,6 +191,7 @@ static mdrv_status_t dma_stop_settle(mdrv_dma_t *d, mdrv_status_t stop,
     } else if (now == DMA_ST_STUCK) {
         hdr_set_last(&h, (uint32_t)MDRV_ERR_TIMEOUT);
     }
+    hdr_clear_deferred(&h);
     hdr_store(d, &h);
     mdrv_crit_unlock(key);
     return stopped ? MDRV_OK : MDRV_ERR_TIMEOUT;
@@ -220,6 +221,10 @@ static mdrv_status_t dma_stop_flow(mdrv_dma_t *d, bool *was_init) {
         cb = (mdrv_dma_cb_t)ptr_load(&h.words[DMA_W_XCB]);
         ctx = mem_load(&h.words[DMA_W_XCTX]);
     }
+    /* Cancel any pending deferred tick before the stop attempt: abort/deinit
+     * drive the outcome themselves and a stale tick must not fire. */
+    hdr_clear_deferred(&h);
+    hdr_store(d, &h);
     mdrv_crit_unlock(key);
 
     mdrv_status_t stop = mdrv_dma_port_stop(&ps, DMA_STOP_TIMEOUT_MS);
@@ -358,6 +363,7 @@ static mdrv_status_t dma_start_prep(const dma_start_req_t *rq, uint32_t desc) {
 
 static void dma_start_commit_init(dma_hdr_t *h, const dma_start_req_t *rq) {
     hdr_set_state(h, DMA_ST_ACTIVE);
+    hdr_clear_deferred(h);
     h->words[DMA_W_FLAGS] = (h->words[DMA_W_FLAGS] & ~(uint32_t)(3U << DMA_DIR_SHIFT)) |
                             ((((uint32_t)rq->dir) & 3U) << DMA_DIR_SHIFT);
     h->words[DMA_W_COUNT] = rq->count;
@@ -504,38 +510,6 @@ bool mdrv_dma_is_busy(const mdrv_dma_t *d) {
     return init && ((state == DMA_ST_ACTIVE) || (state == DMA_ST_STUCK));
 }
 
-typedef struct {
-    const void *mem;
-    void *ctx;
-    size_t bytes;
-    bool invalidate;
-    mdrv_dma_cb_t cb;
-} mdrv_irq_ctx_t;
-
-/* Commit the terminal transition for handle d if it is active and initialized.
- * Returns true when the callback should be invoked; copies callback details. */
-static bool dma_irq_commit(mdrv_dma_t *d, mdrv_status_t st, mdrv_irq_ctx_t *out) {
-    dma_hdr_t h;
-    mdrv_crit_key_t key = mdrv_crit_lock();
-    hdr_load(d, &h);
-    bool ok = hdr_is_init(&h) && (hdr_state(&h) == DMA_ST_ACTIVE);
-    if (ok) {
-        uint32_t dir = (h.words[DMA_W_FLAGS] >> DMA_DIR_SHIFT) & 0x3UL;
-        out->mem = mem_load(&h.words[DMA_W_MEM]);
-        uint32_t width = desc_width(hdr_desc(&h));
-        out->bytes = (size_t)h.words[DMA_W_COUNT] * (size_t)width_bytes(width);
-        out->cb = (mdrv_dma_cb_t)ptr_load(&h.words[DMA_W_XCB]);
-        out->ctx = mem_load(&h.words[DMA_W_XCTX]);
-        out->invalidate = (dir == (uint32_t)MDRV_DMA_PERIPH2MEM) ||
-                          (dir == (uint32_t)MDRV_DMA_MEM2MEM);
-        hdr_set_state(&h, DMA_ST_READY);
-        hdr_set_last(&h, (uint32_t)st);
-        hdr_store(d, &h);
-    }
-    mdrv_crit_unlock(key);
-    return ok;
-}
-
 void mdrv_dma_irq_handler(mdrv_dma_ctrl_t ctrl, uint8_t channel) {
     uint32_t ci = 0U;
     uint32_t si = 0U;
@@ -545,28 +519,13 @@ void mdrv_dma_irq_handler(mdrv_dma_ctrl_t ctrl, uint8_t channel) {
     mdrv_crit_key_t key = mdrv_crit_lock();
     mdrv_dma_t *d = mdrv_dma_owners[ci][si];
     mdrv_crit_unlock(key);
-    if (d == NULL) {
-        return;
-    }
-    mdrv_status_t st = MDRV_OK;
-    mdrv_dma_port_state_t ps;
-    key = mdrv_crit_lock();
-    ps_load(d, &ps);
-    bool terminal = mdrv_dma_port_irq_ack(&ps, &st);
-    ps_store(d, &ps);
-    mdrv_crit_unlock(key);
-    if (!terminal) {
-        return; /* spurious IRQ or circular wrap: keep running */
-    }
-    mdrv_irq_ctx_t out = {NULL, NULL, 0U, false, NULL};
-    if (!dma_irq_commit(d, st, &out)) {
-        return;
-    }
-    if (out.invalidate) {
-        mdrv_dma_port_cache_invalidate(out.mem, out.bytes);
-    }
-    if (out.cb != NULL) {
-        mdrv_xfer_event_t ev = (st == MDRV_OK) ? MDRV_EVENT_COMPLETE : MDRV_EVENT_ERROR;
-        out.cb(d, ev, st, out.ctx);
-    }
+    dma_irq_service(d, ci, si, false);
+}
+
+void mdrv_dma_deferred_tick(void) {
+#if MDRV_ENABLE_DMA
+    dma_deferred_tick_impl();
+#else
+    /* No-op when DMA is disabled. */
+#endif
 }
