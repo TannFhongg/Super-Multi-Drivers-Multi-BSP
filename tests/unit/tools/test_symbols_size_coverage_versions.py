@@ -153,7 +153,17 @@ def test_coverage_check_floor_and_ratchet(fake_repo: Path) -> None:
                 "branch_covered": 0,
                 "branch_total": 20,
             },
-        ]
+        ],
+        "functions": [
+            {
+                "name": "uart_compute_brr",
+                "filename": "src/uart/uart.c",
+                "line_covered": 10,
+                "line_total": 10,
+                "branch_covered": 4,
+                "branch_total": 4,
+            }
+        ],
     }
     sum_ok = summarize_gcovr(raw_ok)
     code_ok, failures_ok = evaluate_coverage(sum_ok, thresholds, baseline, "P1")
@@ -170,7 +180,17 @@ def test_coverage_check_floor_and_ratchet(fake_repo: Path) -> None:
                 "branch_covered": 10,
                 "branch_total": 40,
             }
-        ]
+        ],
+        "functions": [
+            {
+                "name": "uart_compute_brr",
+                "filename": "src/uart/uart.c",
+                "line_covered": 10,
+                "line_total": 10,
+                "branch_covered": 4,
+                "branch_total": 4,
+            }
+        ],
     }
     sum_low = summarize_gcovr(raw_low)
     code_fail, failures_fail = evaluate_coverage(sum_low, thresholds, baseline, "P1")

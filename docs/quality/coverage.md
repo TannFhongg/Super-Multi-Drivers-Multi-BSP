@@ -46,11 +46,14 @@ Owned by Agent 3 (Quality). Implements `03_AGENT_QUALITY.md` §5.4.
 
 ## 3. Baseline Ratchet (`ci/coverage-baseline.json`)
 
-- Enforced by `python tools/coverage_check.py --summary reports/coverage/summary.json`:
+- Enforced by `python tools/coverage_check.py --summary reports/coverage/function-summary.json`:
+  - Requires verifiable, non-empty function-level branch evidence from `tools/collect_gcov.py`
+    (rejects files-only summaries such as `gcovr --json-summary` in P1+, including missing,
+    malformed, zero-branch, or non-matching timing/timeout/UART-math entries, using exact counts).
   - Fails if portable coverage drops below the active phase floor.
   - Fails if overall portable line/branch coverage or any module's line coverage drops by more
     than `0.2` percentage points (`ratchet_max_drop_pct`) below `ci/coverage-baseline.json`.
 - Update the baseline intentionally on feature/test improvements via:
   ```bash
-  python tools/update_coverage_baseline.py --summary reports/coverage/summary.json --phase P1 --commit <sha>
+  python tools/update_coverage_baseline.py --summary reports/coverage/function-summary.json --phase P1 --commit <sha>
   ```

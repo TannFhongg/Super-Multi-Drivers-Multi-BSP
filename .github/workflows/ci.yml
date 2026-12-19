@@ -296,7 +296,12 @@ jobs:
             --xml-pretty --xml reports/coverage/coverage.xml \
             --html-details reports/coverage/index.html \
             --print-summary
-          .venv-ci/bin/python tools/coverage_check.py --summary reports/coverage/summary.json
+          .venv-ci/bin/python tools/collect_gcov.py \
+            --build-dir "${bdir}" \
+            --output reports/coverage/function-summary.json \
+            --markdown reports/coverage/coverage-summary.md
+          .venv-ci/bin/python tools/coverage_check.py \
+            --summary reports/coverage/function-summary.json
 
       - name: Upload host test and coverage artifacts
         if: always()
