@@ -9,7 +9,7 @@
 | [ADR-0005](ADR-0005-bus-device-split.md) | Bus/device split for SPI and I2C | Accepted |
 | [ADR-0006](ADR-0006-platform-hooks.md) | RTOS-agnostic platform hooks (critical section, tick) | Accepted |
 | [ADR-0007](ADR-0007-generated-caps.md) | Per-family generated `mdrv/caps.h`, no generic header | Accepted |
-| [ADR-0008](ADR-0008-can-scope-v01.md) | CAN scope v0.1: classic CAN only; BlackPill N/A | Proposed |
+| [ADR-0008](ADR-0008-can-scope-v01.md) | CAN scope v0.1: classic CAN only; BlackPill N/A | Accepted |
 | [ADR-0009](ADR-0009-quality-tooling.md) | Host test framework, thresholds and analysis scope | Accepted |
 | [ADR-0010](ADR-0010-board-identity-assumptions.md) | Board identity and HSE/LED assumptions | Proposed |
 | [ADR-0011](ADR-0011-h7-kernel-clocks.md) | H743 kernel clock selection defaults | Accepted |

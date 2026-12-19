@@ -28,5 +28,6 @@ All notable changes to `mdrv` are documented here. The format follows
 ### Notes
 
 - All board code is `UNTESTED-HW`; firmware builds clean with 0 warnings.
-- ADR-0008 (CAN classic-only scope) and ADR-0010 (board identity/HSE/LED
-  assumptions) are `Proposed`.
+- The P0 review froze the public API v0.1.0 with classic CAN on F1 and H7
+  and CAN disabled on F411 (ADR-0008). ADR-0010 remains proposed pending
+  confirmation of the physical boards, HSE and LEDs.

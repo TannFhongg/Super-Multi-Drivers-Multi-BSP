@@ -63,13 +63,13 @@ peripheral; mark `PASS` / `N/A` (with reason) / `FAIL` (blocks freeze).
 
 ## D. API v0.1 freeze status and remaining gaps
 
-- **Freeze status**: **Header & contract surface v0.1.0 ready for coordinator freeze sign-off (conditional on `ADR-0008` ratification and P1–P3 runtime verification)**.
+- **Freeze status**: The P0 integration coordinator froze the v0.1.0 public headers and documented contracts at `c0f48b9` on 2026-12-19. ADR-0008 defines the CAN scope. Runtime conformance remains a separate check for each driver when implemented.
 - **Verified in P0**:
   - Public API headers (`include/mdrv/*.h`) and generated per-family `mdrv/caps.h` compile cleanly standalone and combined under strict C11 and C++17 for F1, F4, and H7 (`static_public_headers_{f1,f4,h7}`, `static_negative_compile`).
   - All 7 `MDRV_*_DEFAULT` macros instantiate cleanly in strict C11 and C++17 across F1/F4/H7 (verified in external scratch probes).
   - Layering, forbidden-construct, suppression, complexity, docs-links, and cross-compile symbol checks pass with 0 violations.
 - **Remaining gaps (honest accounting)**:
-  1. **Proposed ADRs pending approval**: `ADR-0008` (classic CAN v0.1 scope, no FD) and `ADR-0010` (board identity / HSE / LED assumptions) are `Status: Proposed`.
+  1. **Board assumptions**: ADR-0010 remains proposed pending confirmation of the physical boards, HSE and LEDs.
   2. **No P1–P3 driver implementations yet**: Section B runtime semantics and `_Static_assert(sizeof(port_state) <= sizeof(priv))` cannot be executed until `src/{dma,uart,spi,i2c,can}/` and `src/port/<family>/` land in P1–P3.
   3. **Automated A3 checks not yet covering `*_DEFAULT` or ABI layout**: `check_headers.py` only includes headers without macro instantiation (A3 scope), and `tests/static/abi/` automated `sizeof`/`alignof` tests are deferred to P1+ (`tests/static/abi/README.md`).
   4. **Tools/platforms absent in local run**: Clang / `clang-tidy` / `cppcheck` / `doxygen` / `lizard` / `gcovr`, Docker / remote GitHub CI, and hardware HIL (`UNTESTED-HW`).
