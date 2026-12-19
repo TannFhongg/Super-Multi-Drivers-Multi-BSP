@@ -23,10 +23,6 @@
 #define MDRV_ENABLE_DMA 1
 #endif
 
-/* Canonical declaration lives in core/irq_bindings.h (A1 287543f); repeated
- * here so this branch compiles until that header update is merged. */
-void mdrv_dma_deferred_tick(void);
-
 /* Handle word map (24 x uint32_t, ADR-0001). */
 #define DMA_W_MAGIC  0U
 #define DMA_W_FLAGS  1U

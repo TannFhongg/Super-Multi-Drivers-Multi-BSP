@@ -142,9 +142,16 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
  *           buffer). This is the only out-of-band deferral signal: the
  *           backend masks the IRQ and must remember the terminal status in
  *           *ps (or its hardware flags) so a later retry of this function
- *           returns true with the original status exactly once after EN
- *           reads 0. The core marks the active handle deferred and retries
- *           it from mdrv_dma_deferred_tick() once per tick until EN clears;
+ *           returns true with MDRV_OK or MDRV_ERR_DMA exactly once after EN
+ *           reads 0. Status precedence on the retry: a live TE/DME/FE flag
+ *           takes precedence over a saved TC (reported as MDRV_ERR_DMA), and
+ *           a saved error status is never downgraded to MDRV_OK when the
+ *           hardware error flag has since been cleared. The core marks the
+ *           active handle deferred and retries it from
+ *           mdrv_dma_deferred_tick() at most once per pending handle per tick,
+ *           subject to a rotating budget of 4 port-ack calls per tick (so a
+ *           handle is not guaranteed to be retried on every tick, only that
+ *           it is visited repeatedly in rotation while EN remains set);
  *           abort/deinit/start cancel the handle marker and stop the channel. */
 bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status);
 
