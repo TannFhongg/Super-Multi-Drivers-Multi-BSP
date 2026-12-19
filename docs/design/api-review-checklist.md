@@ -76,9 +76,19 @@ peripheral; mark `PASS` / `N/A` (with reason) / `FAIL` (blocks freeze).
   2. **UART timing clarification (P1)**: ADR-0013 settles 16x oversampling and
      the exact <= 2 % baud error rule; `uart.h` Doxygen updated without a
      signature/ABI change. Runtime conformance still needs A2's P1 driver tests.
-  3. **No P1 driver code in this review**: Section B runtime semantics and
-     `_Static_assert(sizeof(port_state) <= sizeof(priv))` cannot be executed
-     until A2's `src/{dma,uart,...}` and `src/port/<family>/` land and are
-     cross-reviewed (deferred; see `docs/design/refactor-1.md`).
-  3. **Automated A3 checks not yet covering `*_DEFAULT` or ABI layout**: `check_headers.py` only includes headers without macro instantiation (A3 scope), and `tests/static/abi/` automated `sizeof`/`alignof` tests are deferred to P1+ (`tests/static/abi/README.md`).
-  4. **Tools/platforms absent in local run**: Clang / `clang-tidy` / `cppcheck` / `doxygen` / `lizard` / `gcovr`, Docker / remote GitHub CI, and hardware HIL (`UNTESTED-HW`).
+  3. **P1 cross-review of A2 `64d5e81` + A3 `ed85321` (2026-12-19)**: headers
+     were NOT changed by A2/A3 (`include/mdrv/**` diff empty; `dma.h` Doxygen
+     clarified in `1a9a5ca`, no signature/ABI change). Runtime review of the
+     P1 DMA/UART code found open defects (coordinator scenarios 1-8, QA
+     REQ-QA-DRV-003, A1 REQ-ARCH-DRV-003) — see `docs/design/refactor-1.md`
+     §3a; P1 is **not accepted** until A2 fixes and re-review passes.
+     Verified on the overlay: 45/45 CTest, 6/6 presets, baud math 100 %
+     branch, ABI defaults C11+C++17 pass, `_Static_assert` handle sizes pass.
+  4. **Automated A3 checks now cover `*_DEFAULT` and ABI layout**: A3 added
+     `tests/static/abi/abi_defaults_check.{c,cpp}` (6 CTest entries for
+     F1/F4/H7 × C11/C++17); `check_headers.py` still only includes headers
+     without macro instantiation (covered by the ABI tests).
+  5. **Tools/platforms absent in local run**: Clang / `clang-tidy` /
+     `cppcheck` / `doxygen` / `gcovr`; local coverage is collected via
+     `tools/collect_gcov.py` (gcov JSON, local GCC 16.1.0). Docker / remote
+     GitHub CI and hardware HIL (`UNTESTED-HW`) were not run.

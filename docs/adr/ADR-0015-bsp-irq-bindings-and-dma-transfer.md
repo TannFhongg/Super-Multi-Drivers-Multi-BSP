@@ -74,6 +74,28 @@ header instead of duplicated `*_port.h` prototypes.
    headers only declare `extern` symbols and have no dependency on BSP
    objects; `mdrv_core` does not reference the tables.
 6. **Public API**: v0.1 headers and signatures remain unchanged.
+7. **Descriptor lifetime clarification (P1 cross-review, `64c7d32`)**: the
+   caller passes `const mdrv_dma_transfer_t *`; the implementation copies
+   every field into the handle before returning, so a stack descriptor need
+   not outlive the call. Only the borrowed memory buffer and the `ctx`
+   pointer passed to the terminal callback must remain valid until the
+   terminal callback or abort. The buffer still follows the public DMA
+   buffer rule (`mdrv_dma_buf_check`, cache clean before TX / invalidate
+   after RX or MEM2MEM).
+8. **Init/release ordering (P1 cross-review, `64c7d32`)**: publish an owner
+   only for a handle that passed ARG/STATE/BUSY validation; roll back a
+   failed port init and clear the slot; before releasing a slot
+   (deinit/abort) mask and clear stale IRQ state (NVIC pending + peripheral
+   sources/flags) so an ISR witness cannot see a released or half-cleared
+   handle. A stale IRQ that finds an empty slot is a no-op. The critical
+   section covers only binding/lookup/release, never hardware waits or
+   callbacks.
+9. **DMA wait/reprogramming clarifications (Doxygen only, `1a9a5ca`, no API
+   change)**: `mdrv_dma_init`/`mdrv_dma_start` wait bounded for channel/stream
+   `EN = 0` before reprogramming and report `MDRV_ERR_TIMEOUT` instead of
+   reusing or reprogramming an active channel; the controller bus clock is
+   shared and gated only when the last channel/stream on that controller is
+   released.
 
 ## Consequences
 
