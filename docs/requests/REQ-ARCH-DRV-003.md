@@ -9,16 +9,26 @@
 
 ## 1. Reviewed tree
 
-Isolated scratch overlay of base `0d870fb` + A1 `b814f1c` (+ `64c7d32`, `1a9a5ca`) +
-A2 `64d5e81` + A3 `ed85321` + QA `d0712ef`. No peer files were modified by A1.
+Isolated scratch overlay at exact SHAs: base `0d870fb` + A1 `c18ff53` (includes
+`64c7d32`, `1a9a5ca`, `c0a8606`) + A2 `64d5e81` + A3 `d0712ef` only (which
+includes `ed85321`, `4f5c733`, `88e2374`, `1b5dac6`, `dfcd662`, `ee5e86e`).
+No peer files were modified by A1.
 
-Verified on that overlay: 6/6 presets build clean `-DMDRV_WERROR=ON`, 45/45 CTest,
-portable coverage 95.5 % line / 80.69 % branch, port 100 %/100 %, `check_layers`,
-`check_forbidden`, `check_suppressions`, `check_docs_links`, `check_complexity`
-(375 functions), `check_analyzed_files` 33 files, `check_symbols` clean, strong IRQ
-handlers in vectors (`T`), owners defined once (`B`). **P1 is not accepted**: the
-defects below (coordinator-reproduced 8 scenarios, QA REQ-QA-DRV-003, and A1
-findings) remain open at `64d5e81`.
+Verified on that fresh overlay: 6/6 presets build clean `-DMDRV_WERROR=ON`;
+host-test **45/48 CTest passed, 3 failed** (`test_port_backend_f1` 19 pass/3
+fail, `_f4` 19/4, `_h7` 17/6 — real backend tests for parity M bits, UART
+init NVIC enable, DMA FCR direct mode); coverage preset 45/48; portable
+coverage 95.5 % line (997/1044) / 80.69 % branch (468/580), baud math 100 %;
+port coverage 86.97 % line (1148/1320) / 87.69 % branch (620/707); 94
+`.gcno`, 27 src files, 317 functions; `check_layers`, `check_forbidden`,
+`check_suppressions`, `check_docs_links`, `check_complexity` (375 functions),
+`check_analyzed_files` 33 files; `check_symbols` clean 6 artifacts per Release
+board; strong IRQ handlers in vectors (`T`); owners defined once (`B`).
+An earlier overlay (`b814f1c`+`64d5e81`+`ed85321`, without backend test
+targets) gave 45/45 and quoted port 100 %; those numbers did not cover
+`d0712ef` backend tests and are superseded by the figures above. **P1 is not
+accepted**: the defects below (coordinator-reproduced 8 scenarios, QA
+REQ-QA-DRV-003, and A1 findings) remain open at `64d5e81`.
 
 ## 2. A1-specific findings (in addition to coordinator scenarios 1-8 / QA REQ-QA-DRV-003)
 
@@ -134,13 +144,49 @@ findings) remain open at `64d5e81`.
   `MDRV_ERR_TIMEOUT` and shared controller clock ownership; no signature/API change.
   Backends must match (2.3).
 
+### 2.5 Owner lifetime, abort/deinit and stop-timeout contract (coordinator correction; applies to A2 implementation + tests)
+
+A1 clarified the private headers and Doxygen (no public signature/ABI change);
+A2 must align `src/dma/dma.c`, `src/uart/uart.c`/`uart_internal.h` and tests:
+
+1. **Successful `mdrv_dma_abort()` / `mdrv_uart_abort()`** stops the
+   transfer(s), emits `ABORTED` once, returns `MDRV_OK`, and **keeps the handle
+   initialised with the owner slot and shared controller clock/claim held**
+   for reuse. Only a successful `mdrv_dma_deinit()`/`mdrv_uart_deinit()` (after
+   IRQ masked/cleared and hardware quiesced, EN=0 observed) or a
+   **failed-init rollback** clears the owner slot; the controller clock is
+   gated only when the last owner on that controller is released.
+2. **Rejected start** (`ARG/STATE/BUSY/UNSUPPORTED`) must leave the handle and
+   any in-flight transfer completely untouched; a failed hardware start on a
+   non-busy handle rolls back to idle with no callback. A **stuck EN**
+   (`MDRV_ERR_TIMEOUT` from bounded wait in init/start/stop) is never reported
+   idle (`is_busy` true) and never re-programmed; the claim stays held.
+3. **Stop timeout** (abort/deinit cannot clear EN within bounded wait):
+   return `MDRV_ERR_TIMEOUT`, emit **no** `ABORTED` yet, retain owner slot,
+   controller clock, `is_busy` state and the borrowed buffer/ctx (hardware may
+   still access the buffer); a later bounded retry (abort/deinit) that
+   observes EN=0 clears flags, releases slot/handle, gates clock if last owner
+   and delivers `ABORTED` **exactly once**. Never signal safe buffer reuse or
+   return a slot before EN actually clears. Blocking calls with stuck stop
+   return `MDRV_ERR_TIMEOUT` with direction still active (see `types.h`
+   stop-timeout exception).
+4. A1 updated: `include/mdrv/dma.h` (`init`, `deinit`, `start`, `abort`,
+   `is_busy`), `include/mdrv/uart.h` (`deinit`, `write`/`read`,
+   `write_async`/`read_async`, `abort`, `is_busy`), `include/mdrv/types.h`
+   (stop-timeout exception), `src/core/irq_bindings.h` (owner lifetime /
+   exactly-once / no-buffer-release-before-EN=0), `src/core/dma_transfer.h`
+   (descriptor lifetime on stuck stop), ADR-0003, ADR-0015,
+   `docs/design/api-guidelines.md`, `docs/design/refactor-1.md`.
+
 ## 3. What A2 must confirm when answering
 
-- All 8 coordinator scenarios + QA REQ-QA-DRV-003 §2/§3 items + A1 §2.1/§2.2 are
-  fixed with regression tests each (including F4 UART6, `MDRV_ENABLE_DMA=0` build,
-  staggered TX/RX DMA, error-without-RXNE, timeout-forever delayed TC, circular
-  init/deinit/reinit, width+prio buffer size, DMDIS direct mode, M-bits 8E/8O/7E/7O/7N
-  and data masks).
+- All 8 coordinator scenarios + QA REQ-QA-DRV-003 §2/§3 items + A1 §2.1/§2.2
+  + §2.5 owner-lifetime/stop-timeout rules are fixed with regression tests
+  each (including F4 UART6, `MDRV_ENABLE_DMA=0` build, staggered TX/RX DMA,
+  error-without-RXNE, timeout-forever delayed TC, circular init/deinit/reinit,
+  width+prio buffer size, DMDIS direct mode, M-bits 8E/8O/7E/7O/7N and data
+  masks, abort-preserves-claim, deinit-releases-only-after-EN=0,
+  stop-timeout-no-callback-then-exactly-once-ABORTED-on-retry).
 - Backend shadow tests (`mdrv_add_backend_test`) wired in `tests/unit/drivers/CMakeLists.txt`.
 - `uart_v1.c` F1/F4 duplication addressed or a concrete refactor plan committed for
   Refactor #2; `map_uart` used for route/width validation; mojibake fixed.

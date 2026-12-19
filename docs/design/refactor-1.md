@@ -1,15 +1,17 @@
 # Refactor #1 — end of P1 vertical slice (DMA + UART)
 
 - **Status:** Cross-review completed on actual P1 code; **P1 NOT accepted**
-  (driver defects open, A2 fixing). Reviewed commit: A2 `64d5e81` + A3
-  `ed85321` + QA `d0712ef` overlaid on base `0d870fb` + A1 `b814f1c` (A1
-  follow-up doc/contract commits `64c7d32`/`1a9a5ca`).
-- **Date:** 2026-12-19 (updated after A2/A3 P1 delivery)
+  (driver defects open, A2 fixing). Reviewed base: A2 `64d5e81` + A3 `d0712ef`
+  (which includes `ed85321` and earlier A3 work) overlaid on `0d870fb` +
+  A1 `c18ff53` (A1 follow-up doc/contract commits `64c7d32`/`1a9a5ca`/`c0a8606`
+  were folded into the fresh overlay; later A1 contract corrections are
+  recorded below). Final review of corrected A2 code is deferred.
+- **Date:** 2026-12-19 (updated after coordinator evidence correction)
 - **Owner:** A1 Architect (gatekeeper for Refactor #1/#2/#final)
 - **Scope reviewed:** `include/`, `src/core/`, `src/dma/`, `src/uart/`,
   `src/port/f1|f4|h7/`, `boards/`, `examples/`, `tests/` (fake ports, shadow
-  CMSIS, models, driver tests, CMake), `cmake/`, `tools/coverage_check.py`,
-  `docs/hw`, `docs/adr`.
+  CMSIS, backend tests, models, driver tests, CMake), `cmake/`,
+  `tools/coverage_check.py`, `docs/hw`, `docs/adr`.
 
 ## 1. Method
 
@@ -23,8 +25,10 @@ Per `01_AGENT_ARCHITECT.md` §5, Refactor #1 looks for:
 4. technical debt and follow-up plan.
 
 No behaviour-changing refactor is committed in this pass: the P1 driver code
-that would justify shared helpers (DMA/UART backends and IRQ glue) is not yet
-committed, and P0 BSP/clock behaviour must not regress while P1 is `UNTESTED-HW`.
+that would justify shared helpers (DMA/UART backends and IRQ glue) belongs to
+A2 and is under fix; P0 BSP/clock behaviour must not regress while P1 is
+`UNTESTED-HW`. A1's commits in this phase are contract/Doxygen clarifications
+and documentation only, with no public signature/ABI change.
 
 ## 2. Duplication across families (`f1` / `f4` / `h7`)
 
@@ -113,16 +117,41 @@ Coordinator-reproduced scenarios (all confirmed in `64d5e81` source):
 
 All items are filed in `REQ-ARCH-DRV-003`; A1 has fixed its own owned parts
 (clarified `src/core/irq_bindings.h` release/init ordering, `src/core/dma_transfer.h`
-descriptor lifetime, and `include/mdrv/dma.h` Doxygen for bounded EN=0 wait and
-shared controller clock ownership, without API signature changes).
+descriptor lifetime, and `include/mdrv/dma.h`/`uart.h`/`types.h` Doxygen for
+bounded EN=0 wait and shared controller clock ownership, without API signature
+changes).
+
+**Contract correction on abort/deinit/stop timeout (coordinator review):**
+- A **successful `abort`** stops the transfer, emits `ABORTED` once, and keeps
+  the handle initialised with the owner slot and shared controller clock held
+  for reuse; only a **successful `deinit`** (after hardware quiesced: IRQ
+  masked/cleared, EN=0 observed) or a **failed-init rollback** releases the
+  slot and, if last owner, gates the controller clock.
+- A rejected `start` (`ARG/STATE/BUSY/UNSUPPORTED`) leaves any in-flight
+  transfer untouched; a failed hardware start on a non-busy handle rolls back
+  to idle with no callback; a stuck EN (`MDRV_ERR_TIMEOUT`) is never reported
+  idle and never re-programmed.
+- On stop timeout (`abort`/`deinit` cannot clear EN within the bounded wait):
+  return `MDRV_ERR_TIMEOUT`, emit **no** `ABORTED` yet, retain the claim,
+  clock and buffer/ctx (hardware may still touch the buffer), keep the handle
+  busy; a later bounded retry that observes EN=0 releases and delivers
+  `ABORTED` **exactly once**. Never signal safe buffer reuse before EN
+  actually clears.
+- These rules are recorded in `include/mdrv/dma.h`, `include/mdrv/uart.h`,
+  `include/mdrv/types.h`, `src/core/irq_bindings.h`, `src/core/dma_transfer.h`,
+  ADR-0003, ADR-0015, `docs/design/api-guidelines.md`,
+  `docs/design/refactor-1.md` and `REQ-ARCH-DRV-003` §2.5 (for A2 to align
+  implementation and tests). No public signature/ABI change.
 
 ## 3b. API v0.1 contract review against actual A2/A3 usage
 
 - No public header signature/ABI was changed by A2 or A3; `include/mdrv/**`
-  diff vs base is empty. `include/mdrv/dma.h` only gained Doxygen wording
-  (`1a9a5ca`). Examples use public API only; `_Static_assert` handle-size
-  checks exist in `dma.c`/`uart_internal.h` and ABI defaults tests pass F1/F4/H7
-  in C11 and C++17 (45/45 CTest).
+  diff vs base is empty. A1 clarified `include/mdrv/dma.h`/`uart.h`/`types.h`
+  Doxygen only (`1a9a5ca` and coordinator correction commit). Examples use
+  public API only; `_Static_assert` handle-size checks exist in
+  `dma.c`/`uart_internal.h` and ABI defaults tests pass F1/F4/H7 in C11 and
+  C++17 (all 6 ABI targets pass inside the 45/48 CTest run; only the
+  `test_port_backend_*` targets fail).
 - Contract observations for A2 from actual usage:
   - `mdrv_dma_start` MEM2MEM direction matches the header (example puts source
     in `periph_addr`, destination in `mem`); no header change needed.
@@ -144,12 +173,17 @@ shared controller clock ownership, without API signature changes).
 
 - Shadow CMSIS register fakes (`tests/mocks/regs/shadow/`), UART model &
   golden vectors (38 UART + 9 DMA, `gen_uart_vectors.py --check` OK),
-  `mdrv_add_backend_test` helper, coverage collector/gate
-  (`95.5 %` line / `80.69 %` branch portable P1, port 100 %, baud math 100 %
-  branch) are sound and were verified in isolated overlay: 45/45 CTest,
-  6/6 presets, 0 warnings. Fake-port tests hide backend defects because fakes
-  accumulate port status differently; real backend tests via
-  `mdrv_add_backend_test` are required before P1 acceptance.
+  `mdrv_add_backend_test` helper, coverage collector/gate are sound and were
+  verified in a fresh isolated overlay (`c18ff53` + `64d5e81` + `d0712ef`):
+  6/6 presets, 0 warnings, **45/48 CTest** with the 3 real-backend targets
+  failing (`test_port_backend_f1` 19/3, `_f4` 19/4, `_h7` 17/6 — parity,
+  NVIC, DMDIS; see §3a/§3b), portable P1 95.5 % line (997/1044) / 80.69 %
+  branch (468/580), **port 86.97 % line (1148/1320) / 87.69 % branch
+  (620/707)**, baud math 100 % branches. An earlier 45-test run did not include
+  the backend targets and quoted port 100 % from a smaller coverage set; those
+  numbers are superseded. Fake-port tests hide backend defects because fakes
+  accumulate port status differently; the backend tests surface them and must
+  pass before P1 acceptance.
 - A3 `REQ-QA-ARCH-005` (`dma_mem2mem` gating) is answered by A1 in
   `docs/requests/REQ-ARCH-QA-002.md`: keep DMA target when `MDRV_ENABLE_DMA`
   is ON and have A2 make the example UART-independent (LED-only when UART
@@ -180,7 +214,12 @@ shared controller clock ownership, without API signature changes).
 - `MDRV_ENABLE_IRQ_HANDLERS=OFF`: builds clean, 5 driver sources, vectors
   remain weak `W` (`USART1_IRQHandler`, `DMA1_Channel1_IRQHandler`).
 - Both off (`MDRV_ENABLE_DMA=OFF -DMDRV_ENABLE_UART=OFF`): builds clean,
-  blink size 2272 B FLASH / 1056 B RAM (P0 identical), weak vectors.
+  weak vectors. Verified on the fresh `c18ff53`+`64d5e81`+`d0712ef` overlay
+  with exact BluePill preset flags: Debug blink 2256/16/1040 (FLASH 2272 B),
+  Release blink 1912/16/1040 (FLASH 1932 B) — identical to the A1-only
+  `bluepill-debug`/`bluepill-release` builds with the same flags. (Earlier
+  "2272 B FLASH / 1056 B RAM identical to P0" mixed debug/release and RAM
+  accounting; corrected.)
 - `MDRV_ENABLE_UART=OFF` (DMA only): **fails at link** because
   `examples/dma_mem2mem/main.c` calls `mdrv_uart_*` (coordinator: A2 keeps
   example buildable without UART, LED-only; retain target).
@@ -265,7 +304,7 @@ When `agent/a2-p1` and `agent/a3-p1` have commits:
 6. update `docs/handoff/A1-P1.md`, `CHANGELOG.md` and this file with the
    reviewed commits.
 
-## 7. Current metrics (overlay A1 `b814f1c` + A2 `64d5e81` + A3 `ed85321` + QA `d0712ef`)
+## 7. Current metrics (fresh overlay A1 `c18ff53` + A2 `64d5e81` + A3 `d0712ef`)
 
 - `check_complexity.py --backend auto`: 0 violations, 375 functions analyzed.
 - `check_layers.py` / `check_forbidden.py` / `check_suppressions.py`: 0 violations
@@ -274,13 +313,21 @@ When `agent/a2-p1` and `agent/a3-p1` have commits:
 - Six firmware presets build with `-DMDRV_WERROR=ON`, 0 warnings; Release sizes
   (blink / dma_mem2mem / uart_echo): BluePill 3824/12812/10212 B, BlackPill
   4572/13708/11200 B, H743 5648/15092/12528 B (FLASH text+data).
-- Host tests: 45/45 CTest pass (C11 + C++17, `-Werror`); coverage preset
-  45/45 pass, portable P1 95.5 % line (997/1044) / 80.69 % branch (468/580),
-  port 100 % / 100 %, baud math 100 % branches.
+- Host tests: **45/48 CTest pass** (C11 + C++17, `-Werror`); the 3 failures are
+  `test_port_backend_f1` (19 pass/3 fail), `_f4` (19/4), `_h7` (17/6) — real
+  backend assertions for parity `M` bits, NVIC enable on UART init and
+  `FCR.DMDIS` direct mode. Coverage preset: 45/48, portable P1 95.5 % line
+  (997/1044) / 80.69 % branch (468/580), port 86.97 % line (1148/1320) /
+  87.69 % branch (620/707), baud math 100 % branches. `collect_gcov`: 94
+  `.gcno`, 27 src files, 317 functions. (An earlier 45-test run without
+  backend targets and its 100 % port figure are superseded and must not be
+  quoted for `d0712ef`.)
 - `gen_uart_vectors.py --check`: OK (38 UART, 9 DMA vectors).
 - Public header checks C11 + C++17 (F1/F4/H7) PASS; negative compile 5/5 PASS;
   `check_symbols.py` clean for 6 Release artifacts per board.
 - A1-only tree (without A2/A3 overlay): 6/6 presets, 15/15 CTest,
   `quality_gate --preset ci` 37/37 at `9359799`. A1 follow-up commits
-  `64c7d32` (private header contract docs) and `1a9a5ca` (`dma.h` Doxygen)
-  pass `check_headers` (C11 + C++17) and 15/15 host CTest on the A1 tree.
+  `64c7d32` (private header contract docs), `1a9a5ca` (`dma.h` Doxygen),
+  `c0a8606` (review/REQs) and the coordinator contract-correction commit
+  (`dma.h`/`uart.h`/`types.h`/core headers/ADR-0003/ADR-0015/api-guidelines)
+  pass `check_headers` (C11 + C++17) and host tests on the A1 tree.

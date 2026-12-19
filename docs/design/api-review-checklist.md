@@ -76,14 +76,24 @@ peripheral; mark `PASS` / `N/A` (with reason) / `FAIL` (blocks freeze).
   2. **UART timing clarification (P1)**: ADR-0013 settles 16x oversampling and
      the exact <= 2 % baud error rule; `uart.h` Doxygen updated without a
      signature/ABI change. Runtime conformance still needs A2's P1 driver tests.
-  3. **P1 cross-review of A2 `64d5e81` + A3 `ed85321` (2026-12-19)**: headers
-     were NOT changed by A2/A3 (`include/mdrv/**` diff empty; `dma.h` Doxygen
-     clarified in `1a9a5ca`, no signature/ABI change). Runtime review of the
-     P1 DMA/UART code found open defects (coordinator scenarios 1-8, QA
-     REQ-QA-DRV-003, A1 REQ-ARCH-DRV-003) — see `docs/design/refactor-1.md`
-     §3a; P1 is **not accepted** until A2 fixes and re-review passes.
-     Verified on the overlay: 45/45 CTest, 6/6 presets, baud math 100 %
-     branch, ABI defaults C11+C++17 pass, `_Static_assert` handle sizes pass.
+  3. **P1 cross-review of A2 `64d5e81` + A3 `d0712ef` (corrected evidence,
+     2026-12-19)**: headers were NOT changed in signature/ABI by A2/A3
+     (`include/mdrv/**` diff empty). A1 clarified Doxygen only: `dma.h`/
+     `uart.h`/`types.h` (bounded EN=0 wait, shared controller clock ownership,
+     abort keeps claim/clock, deinit releases only after hardware quiesced,
+     stop-timeout: no ABORTED yet and buffer stays borrowed until a bounded
+     retry observes EN=0 then delivers ABORTED exactly once, rejected starts
+     leave in-flight transfer untouched). Fresh overlay (`c18ff53`+`64d5e81`+
+     `d0712ef` only): **45/48 CTest** (3 fails: `test_port_backend_{f1,f4,h7}`
+     — parity M bits, UART init NVIC enable, DMDIS direct mode), portable P1
+     95.5 % line (997/1044) / 80.69 % branch (468/580), port 86.97 % line
+     (1148/1320) / 87.69 % branch (620/707), baud math 100 % branch, 6/6
+     presets, ABI defaults C11+C++17 pass, `_Static_assert` handle sizes pass.
+     An earlier 45/45 run omitted the backend targets and quoted port 100 %
+     from a smaller coverage set; those figures are superseded. Runtime
+     review found open defects (coordinator scenarios 1-8, QA REQ-QA-DRV-003,
+     A1 REQ-ARCH-DRV-003) — see `docs/design/refactor-1.md` §3a; P1 is **not
+     accepted** until A2 fixes and re-review passes.
   4. **Automated A3 checks now cover `*_DEFAULT` and ABI layout**: A3 added
      `tests/static/abi/abi_defaults_check.{c,cpp}` (6 CTest entries for
      F1/F4/H7 × C11/C++17); `check_headers.py` still only includes headers
