@@ -44,6 +44,13 @@ _Static_assert(offsetof(USART_TypeDef, CR1) == 0x0CU, "USART_CR1 offset");
 _Static_assert(offsetof(USART_TypeDef, CR2) == 0x10U, "USART_CR2 offset");
 _Static_assert(offsetof(USART_TypeDef, CR3) == 0x14U, "USART_CR3 offset");
 
+/* RM0008 §27.6.1 / RM0383 §19.6.1: only CTS (9), LBD (8), TC (6) and RXNE (5)
+ * are rc_w0 in USART_SR; TXE/IDLE/ORE/NE/FE/PE are read-only and bits 31:10
+ * are reserved. Guard the TC-clear write value against CMSIS macro drift. */
+_Static_assert((USART_SR_CTS | USART_SR_LBD | USART_SR_TC | USART_SR_RXNE) ==
+                   ((1UL << 9U) | (1UL << 8U) | (1UL << 6U) | (1UL << 5U)),
+               "USART_SR rc_w0 bit positions differ from RM0008/RM0383");
+
 /* Per-family USART v1 instance descriptor (base, RCC gate, NVIC line). */
 typedef struct {
     mdrv_uart_id_t id;
@@ -305,9 +312,16 @@ static inline void uart_v1_clear_flags(const mdrv_uart_v1_table_t *table,
     if ((mask & MDRV_UART_PSTAT_TC) != 0U) {
         uint32_t sr = reg_read32(sr_reg);
         if ((sr & USART_SR_TC) != 0U) {
-            /* RM0008 §27.6.1 / RM0383 §19.6.1: TC is rc_w0; preserve the other
-             * bits (RXNE is also rc_w0 on v1) and write TC=0. */
-            reg_write32(sr_reg, sr & ~USART_SR_TC);
+            /* RM0008 §27.6.1 / RM0383 §19.6.1: TC is rc_w0 and can be cleared
+             * by writing 0 to it. Only CTS (bit 9), LBD (bit 8), TC (bit 6)
+             * and RXNE (bit 5) are rc_w0; writing 1 leaves them unchanged.
+             * Never replay the sampled SR value: a byte arriving between the
+             * SR read and the write sets RXNE (rc_w0), so writing the stale
+             * RXNE=0 would clear it. Write 1 to every other rc_w0 bit, 0 to
+             * TC, read-only bits (TXE/IDLE/ORE/NE/NF/FE/PE) and to the
+             * reserved bits 31:10, which must be kept at 0. */
+            const uint32_t sr_clear_tc = USART_SR_CTS | USART_SR_LBD | USART_SR_RXNE;
+            reg_write32(sr_reg, sr_clear_tc);
         }
     }
 }
