@@ -38,4 +38,24 @@ STM32H743xx (H7).
    the matching family shadow CMSIS headers, generated `mdrv/caps.h`, `include/`, and
    `src/port/common/`. Pass `NO_SHADOW_CMSIS` only for pure non-CMSIS tests.
 4. `tests/unit/tools/test_shadow_cmsis_sync.py` asserts every struct size, field
-   offset, `*_Pos`, and `IRQn` matches the vendored `third_party/` CMSIS headers.
+   offset, `*_Pos`, `_Msk`, bit alias/field value (e.g. `USART_CR1_PCE`,
+   `USART_CR2_STOP_1`, `DMA_SxCR_DIR_0`, `DMA_SxFCR_FTH_0`), and `IRQn` matches the
+   vendored `third_party/` CMSIS headers.
+5. Shadow DMA bank layout mirrors the real peripheral address arithmetic so real
+   backends (`src/port/<family>/*.c`) that compute offsets from `*_BASE` land on the
+   intended shadow structures: F1 DMA channels at `DMA1_BASE + 0x08` with stride
+   `0x14`; F4/H7 `DMA2_BASE = DMA1_BASE + 0x400`, streams at `+0x10` with stride
+   `0x18`; H7 `DMAMUX1_BASE = DMA1_BASE + 0x800` and
+   `DMAMUX1_ChannelStatus_BASE = DMAMUX1_BASE + 0x80`.
+6. **Host-safety bounds**: `mdrv_shadow_*_attach()` calls
+   `mdrv_reg_shim_set_bounds(bank, sizeof(bank))`; any register access outside the
+   shadow bank is refused without dereferencing host memory and counted by
+   `mdrv_reg_shim_oob_count()`. `mdrv_reg_shim_reset()` clears the bounds. Tests
+   should assert `mdrv_reg_shim_oob_count() == 0` after backend sequences.
+7. **Real-backend self-tests (`backends/`)**: `test_port_backend.c` +
+   `backend_test_support.{h,c}` compile the real F1/F4/H7 DMA/map/UART/IRQ sources
+   against the shadow bank via `mdrv_add_backend_test()` (no fake ports) and exercise
+   RCC gating, DMA init/start/stop/EN-clear/IRQ flags, UART frame bits/status
+   clear/IRQ/DMA control, IRQ vector glue, and host address safety. These targets are
+   built automatically when A2's `src/port/{f1,f4,h7}` sources are present and skipped
+   cleanly otherwise. A2 owns the permanent `tests/unit/drivers/**` suite.

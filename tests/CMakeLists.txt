@@ -53,6 +53,35 @@ endif()
 set(MDRV_PORT_COMMON_DIR "${_mdrv_default_port_common_dir}" CACHE PATH
     "Optional path to A2 src/port/common headers for host register/port tests")
 
+# Keep explicit user overrides separate from per-configure auto-discovery so
+# absent -> present -> absent header transitions never leave stale cache entries.
+set(MDRV_DMA_PORT_INCLUDE_DIR "" CACHE PATH
+    "Optional explicit override path containing dma_port.h (empty = auto-detect src/dma)")
+set(MDRV_UART_PORT_INCLUDE_DIR "" CACHE PATH
+    "Optional explicit override path containing uart_port.h (empty = auto-detect src/uart)")
+
+set(_mdrv_resolved_dma_port_inc_dir "")
+if(MDRV_DMA_PORT_INCLUDE_DIR)
+    if(NOT EXISTS "${MDRV_DMA_PORT_INCLUDE_DIR}/dma_port.h")
+        message(FATAL_ERROR
+            "MDRV_DMA_PORT_INCLUDE_DIR does not contain dma_port.h: ${MDRV_DMA_PORT_INCLUDE_DIR}")
+    endif()
+    set(_mdrv_resolved_dma_port_inc_dir "${MDRV_DMA_PORT_INCLUDE_DIR}")
+elseif(EXISTS "${MDRV_REPO_ROOT}/src/dma/dma_port.h")
+    set(_mdrv_resolved_dma_port_inc_dir "${MDRV_REPO_ROOT}/src/dma")
+endif()
+
+set(_mdrv_resolved_uart_port_inc_dir "")
+if(MDRV_UART_PORT_INCLUDE_DIR)
+    if(NOT EXISTS "${MDRV_UART_PORT_INCLUDE_DIR}/uart_port.h")
+        message(FATAL_ERROR
+            "MDRV_UART_PORT_INCLUDE_DIR does not contain uart_port.h: ${MDRV_UART_PORT_INCLUDE_DIR}")
+    endif()
+    set(_mdrv_resolved_uart_port_inc_dir "${MDRV_UART_PORT_INCLUDE_DIR}")
+elseif(EXISTS "${MDRV_REPO_ROOT}/src/uart/uart_port.h")
+    set(_mdrv_resolved_uart_port_inc_dir "${MDRV_REPO_ROOT}/src/uart")
+endif()
+
 set(_mdrv_default_core_src_dir "")
 if(EXISTS "${MDRV_REPO_ROOT}/src/core/ringbuf.h")
     set(_mdrv_default_core_src_dir "${MDRV_REPO_ROOT}/src/core")
@@ -381,6 +410,205 @@ if(MDRV_PORT_COMMON_DIR)
             CXX_EXTENSIONS OFF
         )
     endif()
+endif()
+
+# Fake link-time DMA/UART port libraries and helpers (enabled automatically once
+# corrected dma_port.h / uart_port.h exist or override dirs are passed).
+function(_mdrv_define_fake_port_libs kind hdr_name inc_dir)
+    string(TOUPPER "${kind}" _kind_up)
+    foreach(_fam IN ITEMS f1 f4 h7)
+        string(TOUPPER "${_fam}" _fam_up)
+        if(NOT DEFINED _mdrv_resolved_caps_${_fam})
+            continue()
+        endif()
+        set(_lib "mdrv_fake_${kind}_port_${_fam}")
+        add_library(${_lib} STATIC
+            "${MDRV_FAKE_PORT_DIR}/fake_${kind}_port.c"
+        )
+        target_include_directories(${_lib} PUBLIC
+            "${MDRV_FAKE_PORT_DIR}"
+            "${inc_dir}"
+            "${_mdrv_resolved_caps_${_fam}}"
+            "${MDRV_PUBLIC_INCLUDE_DIR}"
+        )
+        target_compile_definitions(${_lib} PUBLIC
+            "MDRV_FAMILY_${_fam_up}=1"
+            MDRV_HOST_TEST=1
+        )
+        target_link_libraries(${_lib} PUBLIC
+            mdrv_reg_shim
+            mdrv_test_support
+            mdrv_warnings
+        )
+        if(TARGET mdrv_sanitizers)
+            target_link_libraries(${_lib} PRIVATE mdrv_sanitizers)
+        endif()
+        if(TARGET mdrv_coverage)
+            target_link_libraries(${_lib} PRIVATE mdrv_coverage)
+        endif()
+        set_target_properties(${_lib} PROPERTIES
+            C_STANDARD 11
+            C_STANDARD_REQUIRED ON
+            C_EXTENSIONS OFF
+        )
+    endforeach()
+endfunction()
+
+function(mdrv_add_fake_dma_test target_name family)
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
+    string(TOLOWER "${family}" _fam_low)
+    string(TOUPPER "${family}" _fam_up)
+    if(NOT TARGET "mdrv_fake_dma_port_${_fam_low}")
+        message(FATAL_ERROR
+            "mdrv_add_fake_dma_test(${target_name}): mdrv_fake_dma_port_${_fam_low} unavailable "
+            "(requires dma_port.h via src/dma or MDRV_DMA_PORT_INCLUDE_DIR).")
+    endif()
+    mdrv_add_host_test(${target_name}
+        SOURCES ${ARG_SOURCES}
+        LIBS "mdrv_fake_dma_port_${_fam_low}" ${ARG_LIBS}
+        INCLUDES "${MDRV_FAKE_PORT_DIR}" "${_mdrv_resolved_dma_port_inc_dir}"
+                 "${_mdrv_resolved_caps_${_fam_low}}" "${MDRV_PUBLIC_INCLUDE_DIR}" ${ARG_INCLUDES}
+        DEFINES "MDRV_FAMILY_${_fam_up}=1" ${ARG_DEFINES}
+    )
+endfunction()
+
+function(mdrv_add_fake_uart_test target_name family)
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
+    string(TOLOWER "${family}" _fam_low)
+    string(TOUPPER "${family}" _fam_up)
+    if(NOT TARGET "mdrv_fake_uart_port_${_fam_low}")
+        message(FATAL_ERROR
+            "mdrv_add_fake_uart_test(${target_name}): mdrv_fake_uart_port_${_fam_low} unavailable "
+            "(requires uart_port.h via src/uart or MDRV_UART_PORT_INCLUDE_DIR).")
+    endif()
+    mdrv_add_host_test(${target_name}
+        SOURCES ${ARG_SOURCES}
+        LIBS "mdrv_fake_uart_port_${_fam_low}" ${ARG_LIBS}
+        INCLUDES "${MDRV_FAKE_PORT_DIR}" "${_mdrv_resolved_uart_port_inc_dir}"
+                 "${_mdrv_resolved_caps_${_fam_low}}" "${MDRV_PUBLIC_INCLUDE_DIR}" ${ARG_INCLUDES}
+        DEFINES "MDRV_FAMILY_${_fam_up}=1" ${ARG_DEFINES}
+    )
+endfunction()
+
+if(_mdrv_resolved_dma_port_inc_dir AND MDRV_PUBLIC_INCLUDE_DIR AND _mdrv_require_all_families)
+    _mdrv_define_fake_port_libs(dma dma_port.h "${_mdrv_resolved_dma_port_inc_dir}")
+    foreach(_fam IN ITEMS f1 f4 h7)
+        string(TOUPPER "${_fam}" _fam_up)
+        mdrv_add_fake_dma_test("test_fake_dma_port_${_fam}_c11" "${_fam_up}"
+            SOURCES "${MDRV_FAKE_PORT_DIR}/test_fake_dma_port.c"
+        )
+        set_target_properties("test_fake_dma_port_${_fam}_c11" PROPERTIES
+            C_STANDARD 11
+            C_STANDARD_REQUIRED ON
+            C_EXTENSIONS OFF
+        )
+        if(CMAKE_CXX_COMPILER_LOADED)
+            mdrv_add_fake_dma_test("test_fake_dma_port_${_fam}_cpp17" "${_fam_up}"
+                SOURCES "${MDRV_FAKE_PORT_DIR}/test_fake_dma_port_cpp17.cpp"
+            )
+            set_target_properties("test_fake_dma_port_${_fam}_cpp17" PROPERTIES
+                CXX_STANDARD 17
+                CXX_STANDARD_REQUIRED ON
+                CXX_EXTENSIONS OFF
+            )
+        endif()
+    endforeach()
+else()
+    message(STATUS
+        "mdrv tests: fake DMA port targets skipped until dma_port.h is present "
+        "(set MDRV_DMA_PORT_INCLUDE_DIR to test against scratch headers)")
+endif()
+
+if(_mdrv_resolved_uart_port_inc_dir AND MDRV_PUBLIC_INCLUDE_DIR AND _mdrv_require_all_families)
+    _mdrv_define_fake_port_libs(uart uart_port.h "${_mdrv_resolved_uart_port_inc_dir}")
+    foreach(_fam IN ITEMS f1 f4 h7)
+        string(TOUPPER "${_fam}" _fam_up)
+        mdrv_add_fake_uart_test("test_fake_uart_port_${_fam}_c11" "${_fam_up}"
+            SOURCES "${MDRV_FAKE_PORT_DIR}/test_fake_uart_port.c"
+        )
+        set_target_properties("test_fake_uart_port_${_fam}_c11" PROPERTIES
+            C_STANDARD 11
+            C_STANDARD_REQUIRED ON
+            C_EXTENSIONS OFF
+        )
+        if(CMAKE_CXX_COMPILER_LOADED)
+            mdrv_add_fake_uart_test("test_fake_uart_port_${_fam}_cpp17" "${_fam_up}"
+                SOURCES "${MDRV_FAKE_PORT_DIR}/test_fake_uart_port_cpp17.cpp"
+            )
+            set_target_properties("test_fake_uart_port_${_fam}_cpp17" PROPERTIES
+                CXX_STANDARD 17
+                CXX_STANDARD_REQUIRED ON
+                CXX_EXTENSIONS OFF
+            )
+        endif()
+    endforeach()
+else()
+    message(STATUS
+        "mdrv tests: fake UART port targets skipped until uart_port.h is present "
+        "(set MDRV_UART_PORT_INCLUDE_DIR to test against scratch headers)")
+endif()
+
+# Real register-backend tests against the shadow CMSIS bank (no fake ports).
+# Compiles A2-owned src/port/<family>/*.c directly when those sources exist;
+# skipped cleanly pre-integration so the A3 branch stays buildable.
+function(mdrv_add_backend_test target_name family)
+    cmake_parse_arguments(ARG "" "" "SOURCES;LIBS;INCLUDES;DEFINES" ${ARGN})
+    string(TOUPPER "${family}" _fam_up)
+    string(TOLOWER "${family}" _fam_low)
+    if(NOT TARGET "mdrv_shadow_${_fam_low}")
+        message(FATAL_ERROR
+            "mdrv_add_backend_test(${target_name}): mdrv_shadow_${_fam_low} unavailable")
+    endif()
+    set(_backend_includes "")
+    if(IS_DIRECTORY "${MDRV_REPO_ROOT}/src")
+        list(APPEND _backend_includes "${MDRV_REPO_ROOT}/src")
+    endif()
+    mdrv_add_port_test(${target_name} "${_fam_up}"
+        SOURCES ${ARG_SOURCES}
+        LIBS "mdrv_shadow_${_fam_low}" ${ARG_LIBS}
+        INCLUDES ${_backend_includes} ${ARG_INCLUDES}
+        DEFINES ${ARG_DEFINES}
+    )
+endfunction()
+
+set(_mdrv_any_backend_test OFF)
+foreach(_fam IN ITEMS f1 f4 h7)
+    string(TOUPPER "${_fam}" _fam_up)
+    if(_fam STREQUAL "h7")
+        set(_uart_src "uart_v2.c")
+    else()
+        set(_uart_src "uart_v1.c")
+    endif()
+    set(_bsrc "${MDRV_REPO_ROOT}/src/port/${_fam}")
+    set(_all_backend_sources ON)
+    foreach(_f "dma_${_fam}.c" "dma_map_${_fam}.c" "${_uart_src}" "irq_dma.c" "irq_uart.c")
+        if(NOT EXISTS "${_bsrc}/${_f}")
+            set(_all_backend_sources OFF)
+        endif()
+    endforeach()
+    if(_all_backend_sources AND DEFINED _mdrv_resolved_caps_${_fam} AND
+       MDRV_PORT_COMMON_DIR AND MDRV_PUBLIC_INCLUDE_DIR)
+        mdrv_add_backend_test("test_port_backend_${_fam}" "${_fam_up}"
+            SOURCES
+                "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/backends/backend_test_support.c"
+                "${CMAKE_CURRENT_SOURCE_DIR}/mocks/regs/backends/test_port_backend.c"
+                "${_bsrc}/dma_${_fam}.c"
+                "${_bsrc}/dma_map_${_fam}.c"
+                "${_bsrc}/${_uart_src}"
+                "${_bsrc}/irq_dma.c"
+                "${_bsrc}/irq_uart.c"
+            DEFINES
+                MDRV_DMA_DEFINE_IRQ_HANDLERS=1
+                MDRV_UART_DEFINE_IRQ_HANDLERS=1
+        )
+        set_target_properties("test_port_backend_${_fam}" PROPERTIES
+            C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+        set(_mdrv_any_backend_test ON)
+    endif()
+endforeach()
+if(NOT _mdrv_any_backend_test)
+    message(STATUS
+        "mdrv tests: real backend shadow tests skipped until src/port/{f1,f4,h7} sources are present")
 endif()
 
 # Register static negative-compile and independent per-family header checks wired to

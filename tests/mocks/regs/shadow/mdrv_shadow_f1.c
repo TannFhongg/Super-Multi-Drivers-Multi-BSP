@@ -63,7 +63,7 @@ static bool find_uart_idx(uintptr_t addr, uint32_t *out_idx) {
 
 static bool find_dma_ch_idx(uintptr_t addr, uint32_t *out_idx) {
     for (uint32_t i = 0U; i < MDRV_SHADOW_F1_DMA_CH_MAX; i++) {
-        uintptr_t base = (uintptr_t)&g_mdrv_shadow_f1.dma1_ch[i];
+        uintptr_t base = (uintptr_t)&g_mdrv_shadow_f1.dma1_ch[i].regs;
         if ((addr >= base) && (addr < (base + sizeof(DMA_Channel_TypeDef)))) {
             *out_idx = i;
             return true;
@@ -172,7 +172,7 @@ static void handle_dma_ifcr_write(uint32_t new_val) {
         uint32_t ch_events = (DMA_IFCR_CTCIF1_Msk | DMA_IFCR_CHTIF1_Msk | DMA_IFCR_CTEIF1_Msk)
                              << shift;
         if ((new_val & cgif) != 0U) {
-            if ((g_mdrv_shadow_f1.dma1_ch[ch].CCR & DMA_CCR_EN_Msk) != 0U) {
+            if ((g_mdrv_shadow_f1.dma1_ch[ch].regs.CCR & DMA_CCR_EN_Msk) != 0U) {
                 g_f1_meta.cgif_while_active[ch]++; /* ES096 §2.4.1 tracking */
             }
             g_f1_meta.dma_isr &= ~(0xFUL << shift);
@@ -224,7 +224,7 @@ static uint32_t f1_read_hook(const volatile uint32_t *addr, uint32_t raw_val, vo
         if (!mdrv_shadow_f1_dma1_clock_enabled()) {
             g_f1_meta.dma_ctl[idx].unclocked_access_count++;
         }
-        if (match_reg_addr(a, &g_mdrv_shadow_f1.dma1_ch[idx].CCR)) {
+        if (match_reg_addr(a, &g_mdrv_shadow_f1.dma1_ch[idx].regs.CCR)) {
             mdrv_shadow_dma_ctl_t *ctl = &g_f1_meta.dma_ctl[idx];
             if (ctl->en_clear_pending) {
                 if (ctl->en_clear_polls_left > 0U) {
@@ -232,9 +232,9 @@ static uint32_t f1_read_hook(const volatile uint32_t *addr, uint32_t raw_val, vo
                     return raw_val | DMA_CCR_EN_Msk;
                 }
                 ctl->en_clear_pending = false;
-                g_mdrv_shadow_f1.dma1_ch[idx].CCR = raw_val & ~DMA_CCR_EN_Msk;
+                g_mdrv_shadow_f1.dma1_ch[idx].regs.CCR = raw_val & ~DMA_CCR_EN_Msk;
                 g_f1_meta.dma_bind[idx].en_active = false;
-                return g_mdrv_shadow_f1.dma1_ch[idx].CCR;
+                return g_mdrv_shadow_f1.dma1_ch[idx].regs.CCR;
             }
         }
         return raw_val;
@@ -266,10 +266,10 @@ static void f1_write_hook(volatile uint32_t *addr, uint32_t new_val, void *ctx) 
         if (!mdrv_shadow_f1_dma1_clock_enabled()) {
             g_f1_meta.dma_ctl[idx].unclocked_access_count++;
         }
-        if (match_reg_addr(a, &g_mdrv_shadow_f1.dma1_ch[idx].CNDTR)) {
+        if (match_reg_addr(a, &g_mdrv_shadow_f1.dma1_ch[idx].regs.CNDTR)) {
             mdrv_shadow_dma_ctl_t *ctl = &g_f1_meta.dma_ctl[idx];
             f1_dma_binding_t *b = &g_f1_meta.dma_bind[idx];
-            DMA_Channel_TypeDef *ch = &g_mdrv_shadow_f1.dma1_ch[idx];
+            DMA_Channel_TypeDef *ch = &g_mdrv_shadow_f1.dma1_ch[idx].regs;
             if (b->en_active || ctl->en_clear_pending) {
                 /* RM0008 §13.4.4: DMA_CNDTRx is read-only while EN=1. */
                 ch->CNDTR = b->cndtr_state;
@@ -282,10 +282,10 @@ static void f1_write_hook(volatile uint32_t *addr, uint32_t new_val, void *ctx) 
             }
             return;
         }
-        if (match_reg_addr(a, &g_mdrv_shadow_f1.dma1_ch[idx].CCR)) {
+        if (match_reg_addr(a, &g_mdrv_shadow_f1.dma1_ch[idx].regs.CCR)) {
             mdrv_shadow_dma_ctl_t *ctl = &g_f1_meta.dma_ctl[idx];
             f1_dma_binding_t *b = &g_f1_meta.dma_bind[idx];
-            DMA_Channel_TypeDef *ch = &g_mdrv_shadow_f1.dma1_ch[idx];
+            DMA_Channel_TypeDef *ch = &g_mdrv_shadow_f1.dma1_ch[idx].regs;
             if ((new_val & DMA_CCR_EN_Msk) != 0U) {
                 if (!b->en_active && (b->programmed_ndt == 0U)) {
                     uint32_t ndt = ch->CNDTR & 0xFFFFU;
@@ -327,6 +327,7 @@ void mdrv_shadow_f1_reset(void) {
 }
 
 void mdrv_shadow_f1_attach(void) {
+    mdrv_reg_shim_set_bounds(&g_mdrv_shadow_f1, sizeof(g_mdrv_shadow_f1));
     mdrv_reg_shim_set_hooks(f1_read_hook, f1_write_hook, NULL);
 }
 
@@ -485,7 +486,7 @@ bool mdrv_shadow_f1_dma_step(uint32_t ch_idx, size_t max_bytes) {
     if (ch_idx >= MDRV_SHADOW_F1_DMA_CH_MAX) {
         return false;
     }
-    DMA_Channel_TypeDef *ch = &g_mdrv_shadow_f1.dma1_ch[ch_idx];
+    DMA_Channel_TypeDef *ch = &g_mdrv_shadow_f1.dma1_ch[ch_idx].regs;
     f1_dma_binding_t *b = &g_f1_meta.dma_bind[ch_idx];
     if (((ch->CCR & DMA_CCR_EN_Msk) == 0U) || (ch->CNDTR == 0U) || (max_bytes == 0U)) {
         return false;

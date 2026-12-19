@@ -67,13 +67,13 @@ static void reset_uart_hw(uint32_t idx) {
 }
 
 static void reset_dma_hw(uint32_t ctrl) {
-    (void)memset(&g_mdrv_shadow_h7.dma[ctrl], 0, sizeof(g_mdrv_shadow_h7.dma[ctrl]));
+    (void)memset(&g_mdrv_shadow_h7.dma_block[ctrl].ctrl, 0, sizeof(g_mdrv_shadow_h7.dma_block[ctrl].ctrl));
     g_h7_meta.dma_lisr[ctrl] = 0U;
     g_h7_meta.dma_hisr[ctrl] = 0U;
     for (uint32_t s = 0U; s < MDRV_SHADOW_H7_DMA_STREAM_MAX; s++) {
-        (void)memset(&g_mdrv_shadow_h7.dma_stream[ctrl][s], 0,
-                     sizeof(g_mdrv_shadow_h7.dma_stream[ctrl][s]));
-        g_mdrv_shadow_h7.dma_stream[ctrl][s].FCR = 0x00000021U; /* RM0433 §15.5.10 reset value */
+        (void)memset(&g_mdrv_shadow_h7.dma_block[ctrl].stream[s], 0,
+                     sizeof(g_mdrv_shadow_h7.dma_block[ctrl].stream[s]));
+        g_mdrv_shadow_h7.dma_block[ctrl].stream[s].FCR = 0x00000021U; /* RM0433 §15.5.10 reset value */
         g_h7_meta.dma_ctl[ctrl][s].en_clear_pending = false;
         g_h7_meta.dma_ctl[ctrl][s].en_clear_polls_left = 0U;
         g_h7_meta.dma_bind[ctrl][s].programmed_ndt = 0U;
@@ -88,10 +88,10 @@ static void set_dma_flag(uint32_t ctrl, uint32_t stream, uint32_t flag_bits) {
     uint32_t masked = (flag_bits & H7_STREAM_ALL) << shift;
     if (stream < 4U) {
         g_h7_meta.dma_lisr[ctrl] |= masked;
-        g_mdrv_shadow_h7.dma[ctrl].LISR = g_h7_meta.dma_lisr[ctrl];
+        g_mdrv_shadow_h7.dma_block[ctrl].ctrl.LISR = g_h7_meta.dma_lisr[ctrl];
     } else {
         g_h7_meta.dma_hisr[ctrl] |= masked;
-        g_mdrv_shadow_h7.dma[ctrl].HISR = g_h7_meta.dma_hisr[ctrl];
+        g_mdrv_shadow_h7.dma_block[ctrl].ctrl.HISR = g_h7_meta.dma_hisr[ctrl];
     }
 }
 
@@ -109,7 +109,7 @@ static bool find_uart_idx(uintptr_t addr, uint32_t *out_idx) {
 static bool find_dma_stream(uintptr_t addr, uint32_t *out_ctrl, uint32_t *out_stream) {
     for (uint32_t c = 0U; c < MDRV_SHADOW_H7_DMA_CTRL_COUNT; c++) {
         for (uint32_t s = 0U; s < MDRV_SHADOW_H7_DMA_STREAM_MAX; s++) {
-            uintptr_t base = (uintptr_t)&g_mdrv_shadow_h7.dma_stream[c][s];
+            uintptr_t base = (uintptr_t)&g_mdrv_shadow_h7.dma_block[c].stream[s];
             if ((addr >= base) && (addr < (base + sizeof(DMA_Stream_TypeDef)))) {
                 *out_ctrl = c;
                 *out_stream = s;
@@ -344,14 +344,14 @@ static uint32_t h7_read_hook(const volatile uint32_t *addr, uint32_t raw_val, vo
         return g_h7_meta.dmamux_csr;
     }
     for (c = 0U; c < MDRV_SHADOW_H7_DMA_CTRL_COUNT; c++) {
-        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma[c].LIFCR) ||
-            match_reg_addr(a, &g_mdrv_shadow_h7.dma[c].HIFCR)) {
+        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma_block[c].ctrl.LIFCR) ||
+            match_reg_addr(a, &g_mdrv_shadow_h7.dma_block[c].ctrl.HIFCR)) {
             return 0U;
         }
-        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma[c].LISR)) {
+        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma_block[c].ctrl.LISR)) {
             return g_h7_meta.dma_lisr[c];
         }
-        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma[c].HISR)) {
+        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma_block[c].ctrl.HISR)) {
             return g_h7_meta.dma_hisr[c];
         }
     }
@@ -360,15 +360,15 @@ static uint32_t h7_read_hook(const volatile uint32_t *addr, uint32_t raw_val, vo
         if (!mdrv_shadow_h7_dma_clock_enabled(c)) {
             ctl->unclocked_access_count++;
         }
-        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma_stream[c][s].CR) && ctl->en_clear_pending) {
+        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma_block[c].stream[s].CR) && ctl->en_clear_pending) {
             if (ctl->en_clear_polls_left > 0U) {
                 ctl->en_clear_polls_left--;
                 return raw_val | DMA_SxCR_EN_Msk;
             }
             ctl->en_clear_pending = false;
-            g_mdrv_shadow_h7.dma_stream[c][s].CR = raw_val & ~DMA_SxCR_EN_Msk;
+            g_mdrv_shadow_h7.dma_block[c].stream[s].CR = raw_val & ~DMA_SxCR_EN_Msk;
             g_h7_meta.dma_bind[c][s].en_active = false;
-            return g_mdrv_shadow_h7.dma_stream[c][s].CR;
+            return g_mdrv_shadow_h7.dma_block[c].stream[s].CR;
         }
         return raw_val;
     }
@@ -403,23 +403,23 @@ static void h7_write_hook(volatile uint32_t *addr, uint32_t new_val, void *ctx) 
         return;
     }
     for (c = 0U; c < MDRV_SHADOW_H7_DMA_CTRL_COUNT; c++) {
-        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma[c].LIFCR)) {
+        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma_block[c].ctrl.LIFCR)) {
             g_h7_meta.dma_lisr[c] &= ~new_val;
-            g_mdrv_shadow_h7.dma[c].LISR = g_h7_meta.dma_lisr[c];
-            g_mdrv_shadow_h7.dma[c].LIFCR = 0U;
+            g_mdrv_shadow_h7.dma_block[c].ctrl.LISR = g_h7_meta.dma_lisr[c];
+            g_mdrv_shadow_h7.dma_block[c].ctrl.LIFCR = 0U;
             return;
         }
-        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma[c].HIFCR)) {
+        if (match_reg_addr(a, &g_mdrv_shadow_h7.dma_block[c].ctrl.HIFCR)) {
             g_h7_meta.dma_hisr[c] &= ~new_val;
-            g_mdrv_shadow_h7.dma[c].HISR = g_h7_meta.dma_hisr[c];
-            g_mdrv_shadow_h7.dma[c].HIFCR = 0U;
+            g_mdrv_shadow_h7.dma_block[c].ctrl.HISR = g_h7_meta.dma_hisr[c];
+            g_mdrv_shadow_h7.dma_block[c].ctrl.HIFCR = 0U;
             return;
         }
     }
     if (find_dma_stream(a, &c, &s)) {
         mdrv_shadow_dma_ctl_t *ctl = &g_h7_meta.dma_ctl[c][s];
         h7_dma_binding_t *b = &g_h7_meta.dma_bind[c][s];
-        DMA_Stream_TypeDef *st = &g_mdrv_shadow_h7.dma_stream[c][s];
+        DMA_Stream_TypeDef *st = &g_mdrv_shadow_h7.dma_block[c].stream[s];
         if (!mdrv_shadow_h7_dma_clock_enabled(c)) {
             ctl->unclocked_access_count++;
         }
@@ -481,6 +481,7 @@ void mdrv_shadow_h7_reset(void) {
 }
 
 void mdrv_shadow_h7_attach(void) {
+    mdrv_reg_shim_set_bounds(&g_mdrv_shadow_h7, sizeof(g_mdrv_shadow_h7));
     mdrv_reg_shim_set_hooks(h7_read_hook, h7_write_hook, NULL);
 }
 
@@ -596,7 +597,7 @@ bool mdrv_shadow_h7_dma_trbuff_set(uint32_t ctrl_idx, uint32_t stream_idx) {
         (stream_idx >= MDRV_SHADOW_H7_DMA_STREAM_MAX)) {
         return false;
     }
-    return (g_mdrv_shadow_h7.dma_stream[ctrl_idx][stream_idx].CR & DMA_SxCR_TRBUFF_Msk) != 0U;
+    return (g_mdrv_shadow_h7.dma_block[ctrl_idx].stream[stream_idx].CR & DMA_SxCR_TRBUFF_Msk) != 0U;
 }
 
 void mdrv_shadow_h7_dmamux_inject_overrun(uint32_t mux_ch) {
@@ -702,7 +703,7 @@ bool mdrv_shadow_h7_dma_step(uint32_t ctrl_idx, uint32_t stream_idx, size_t max_
         (stream_idx >= MDRV_SHADOW_H7_DMA_STREAM_MAX)) {
         return false;
     }
-    DMA_Stream_TypeDef *st = &g_mdrv_shadow_h7.dma_stream[ctrl_idx][stream_idx];
+    DMA_Stream_TypeDef *st = &g_mdrv_shadow_h7.dma_block[ctrl_idx].stream[stream_idx];
     mdrv_shadow_dma_ctl_t *ctl = &g_h7_meta.dma_ctl[ctrl_idx][stream_idx];
     h7_dma_binding_t *b = &g_h7_meta.dma_bind[ctrl_idx][stream_idx];
     if (((st->CR & DMA_SxCR_EN_Msk) == 0U) || (st->NDTR == 0U) || (max_bytes == 0U)) {

@@ -48,3 +48,30 @@ Owned by Agent 3 (Quality). Updated at the end of each phase using verified tool
   - `host-test-asan` configure fails cleanly (`rc=1`, `MDRV_SANITIZERS_SUPPORTED - Failed`) because Windows MSYS2 UCRT64 GCC 16.1.0 lacks `libasan`/`libubsan`.
   - `clang`, `clang-tidy`, `clang-format`, `cppcheck`, `doxygen`, `lizard`, `gcovr`, Docker, and remote CI are absent / out of scope locally.
 - **Hardware Status**: `UNTESTED-HW` (P0 user-reported success on BluePill, BlackPill, and DevEBox H743; no P1 hardware or HIL logs).
+
+## Phase P1 Interim — Backend QA Infrastructure & Cross-Review (2026-12-19)
+
+- **A3 support commits**: `88e2374` (shadow CMSIS aliases, real DMA/DMAMUX bank layout,
+  host-safety bounds), `4f5c733` (`mdrv_add_backend_test` + real backend shadow self-tests).
+- **Scratch integration**: base `0d870fb` + A1 `b814f1c` + A2 `64d5e81` + A3 `ed85321` +
+  `88e2374` + `4f5c733` (read-only `git archive` overlay; no merge/push).
+- **Compilation**: all 15 real backend sources (`src/port/{f1,f4,h7}/{dma_*,dma_map_*,uart_v*,irq_*}.c`)
+  compile clean under strict C11 `-Werror` against the shadow CMSIS headers.
+- **Host CTest (GCC/G++ 16.1.0, `MDRV_WERROR=ON`)**: **45/45 prior tests passed**; 3 new QA
+  backend targets (`test_port_backend_{f1,f4,h7}`) run and expose only A2 defects:
+  - F1: 19/21 cases passed (fails `format_8E1`, `format_8O1`).
+  - F4: 19/22 passed (fails `dma_fcr_direct_mode`, `format_8E1`, `format_8O1`).
+  - H7: 17/22 passed (fails `dma_fcr_direct_mode`, `format_8E1`, `format_8O1`,
+    `format_7E1`, `format_7O1`).
+- **Coverage (`gcov 16.1.0` JSON v2, `--phase P1`, thresholds unchanged, baseline not
+  adjusted)**: `coverage_check.py` **rc=0**:
+  - Portable: **95.50% line (997/1044), 80.69% branch (468/580)**; core module unchanged at
+    **94.17% line (97/103), 100.00% branch (50/50)**.
+  - Baud math: `mdrv_uart_baud_calc` **18/18 branches (100.00%)**; timeout helpers 100% where
+    branches exist.
+  - Port (separate, now including real backends via shadow): **86.97% line (1148/1320),
+    87.69% branch (620/707)**.
+- **Known failures still open**: `REQ-QA-DRV-003` (backend/portable defects + A2 test gaps),
+  `REQ-QA-ARCH-005` (`dma_mem2mem` UART dependency). Baseline update deferred until fixed code.
+- **Not run locally**: ASan/UBSan (MSYS2 lacks runtime), clang/clang-tidy/cppcheck/gcovr,
+  Docker, remote CI, hardware (`UNTESTED-HW`).

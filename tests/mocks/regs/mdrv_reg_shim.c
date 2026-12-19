@@ -7,6 +7,10 @@ typedef struct {
     mdrv_reg_read_hook_t read_hook;
     mdrv_reg_write_hook_t write_hook;
     void *hook_ctx;
+    uintptr_t bound_base;
+    size_t bound_size;
+    bool has_bounds;
+    size_t oob_count;
 } mdrv_reg_shim_state_t;
 
 static mdrv_reg_shim_state_t g_reg_shim;
@@ -32,6 +36,43 @@ void mdrv_reg_shim_reset(void) {
     g_reg_shim.read_hook = NULL;
     g_reg_shim.write_hook = NULL;
     g_reg_shim.hook_ctx = NULL;
+    g_reg_shim.bound_base = 0U;
+    g_reg_shim.bound_size = 0U;
+    g_reg_shim.has_bounds = false;
+    g_reg_shim.oob_count = 0U;
+}
+
+void mdrv_reg_shim_set_bounds(const void *base, size_t size) {
+    if ((base == NULL) || (size == 0U)) {
+        mdrv_reg_shim_clear_bounds();
+        return;
+    }
+    g_reg_shim.bound_base = (uintptr_t)base;
+    g_reg_shim.bound_size = size;
+    g_reg_shim.has_bounds = true;
+}
+
+void mdrv_reg_shim_clear_bounds(void) {
+    g_reg_shim.bound_base = 0U;
+    g_reg_shim.bound_size = 0U;
+    g_reg_shim.has_bounds = false;
+}
+
+size_t mdrv_reg_shim_oob_count(void) {
+    return g_reg_shim.oob_count;
+}
+
+static bool addr_allowed(const volatile uint32_t *addr) {
+    if (!g_reg_shim.has_bounds) {
+        return true;
+    }
+    uintptr_t a = (uintptr_t)addr;
+    if (a < g_reg_shim.bound_base) {
+        return false;
+    }
+    uintptr_t off = a - g_reg_shim.bound_base;
+    return (off <= g_reg_shim.bound_size) &&
+           ((g_reg_shim.bound_size - off) >= sizeof(uint32_t));
 }
 
 void mdrv_reg_shim_set_hooks(mdrv_reg_read_hook_t r_hook, mdrv_reg_write_hook_t w_hook, void *ctx) {
@@ -60,6 +101,10 @@ uint32_t mdrv_reg_shim_read32(const volatile uint32_t *addr) {
     if (addr == NULL) {
         return 0U;
     }
+    if (!addr_allowed(addr)) {
+        g_reg_shim.oob_count++;
+        return 0U;
+    }
     uint32_t raw = *addr;
     if (g_reg_shim.read_hook != NULL) {
         raw = g_reg_shim.read_hook(addr, raw, g_reg_shim.hook_ctx);
@@ -72,6 +117,10 @@ void mdrv_reg_shim_write32(volatile uint32_t *addr, uint32_t value) {
     if (addr == NULL) {
         return;
     }
+    if (!addr_allowed(addr)) {
+        g_reg_shim.oob_count++;
+        return;
+    }
     *addr = value;
     record_op((uintptr_t)addr, value, 0U, 0U, MDRV_REG_OP_WRITE);
     if (g_reg_shim.write_hook != NULL) {
@@ -81,6 +130,10 @@ void mdrv_reg_shim_write32(volatile uint32_t *addr, uint32_t value) {
 
 void mdrv_reg_shim_rmw32(volatile uint32_t *addr, uint32_t clear_mask, uint32_t set_mask) {
     if (addr == NULL) {
+        return;
+    }
+    if (!addr_allowed(addr)) {
+        g_reg_shim.oob_count++;
         return;
     }
     uint32_t val = *addr;

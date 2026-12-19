@@ -74,7 +74,7 @@ def test_shadow_headers_match_vendored_cmsis(
     cm_txt = cm_hdr.read_text(encoding="utf-8", errors="replace")
 
     for match in re.finditer(
-        r"^#define\s+((?:RCC|DMA|DMAMUX|USART)_[A-Z0-9_]+_Pos)\s+\((\d+U)\)",
+        r"^#define\s+((?:RCC|DMA|DMAMUX|USART)_[A-Za-z0-9_]+_Pos)\s+\((\d+U)\)",
         sh_txt,
         re.M,
     ):
@@ -82,6 +82,45 @@ def test_shadow_headers_match_vendored_cmsis(
         cm_match = re.search(rf"^#define\s+{name}\s+\((\d+U)\)", cm_txt, re.M)
         assert cm_match is not None, f"{fam}: missing {name} in vendored CMSIS"
         assert cm_match.group(1) == val, f"{fam}: {name} shadow={val} cmsis={cm_match.group(1)}"
+
+    # Every shadow peripheral macro (masks, bare aliases, field values such as
+    # STOP_1/DIR_0/FTH_0) must match the vendored definition exactly after
+    # comment/whitespace normalisation. Shadow-only convenience aliases are
+    # checked against their vendored target instead.
+    allowed_shadow_aliases = {
+        "h7": {
+            "USART_CR1_RXNEIE": "USART_CR1_RXNEIE_RXFNEIE",
+            "USART_CR1_TXEIE": "USART_CR1_TXEIE_TXFNFIE",
+        }
+    }.get(fam, {})
+
+    def _norm(value: str) -> str:
+        return re.sub(r"\s+", "", re.sub(r"/\*.*?\*/", "", value).strip())
+
+    cm_defs_map: dict[str, str] = {}
+    for m in re.finditer(r"^#define\s+([A-Za-z0-9_]+)\s+(.*)$", cm_txt, re.M):
+        cm_defs_map.setdefault(m.group(1), _norm(m.group(2)))
+    sh_count = 0
+    for m in re.finditer(r"^#define\s+([A-Za-z0-9_]+)\s+(.*)$", sh_txt, re.M):
+        name, raw = m.group(1), m.group(2)
+        if not re.match(r"^(?:RCC|DMA|DMAMUX|USART)_", name):
+            continue
+        if name.endswith("_BASE"):
+            continue
+        sh_val = _norm(raw)
+        sh_count += 1
+        if name in cm_defs_map:
+            assert sh_val == cm_defs_map[name], (
+                f"{fam}: {name} shadow={sh_val!r} cmsis={cm_defs_map[name]!r}"
+            )
+        else:
+            target = allowed_shadow_aliases.get(name)
+            assert target is not None, f"{fam}: {name} not present in vendored CMSIS"
+            assert target in cm_defs_map, f"{fam}: vendored target {target} missing"
+            assert sh_val == cm_defs_map[target], (
+                f"{fam}: {name} shadow={sh_val!r} vendored {target}={cm_defs_map[target]!r}"
+            )
+    assert sh_count > 100, f"{fam}: suspiciously few shadow macros checked ({sh_count})"
 
     for match in re.finditer(r"^\s+([A-Za-z0-9_]+_IRQn)\s*=\s*(\d+)", sh_txt, re.M):
         name, val = match.group(1), match.group(2)
