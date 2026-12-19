@@ -25,12 +25,6 @@
 #include "port/common/reg.h"
 #include "port/common/rcc_periph.h"
 
-/* Contract hook declared by the A2 port contract snapshot: the portable core
- * calls the strong definition when the last owner of controller `ctrl_index`
- * is released. The shared dma_port.h update is owned by the split follow-up;
- * declared here so this backend builds with -Wmissing-prototypes. */
-void mdrv_dma_port_clock_release(uint32_t ctrl_index);
-
 _Static_assert(offsetof(DMA_Stream_TypeDef, CR) == 0x00U, "DMA_SxCR offset");
 _Static_assert(offsetof(DMA_Stream_TypeDef, NDTR) == 0x04U, "DMA_SxNDTR offset");
 _Static_assert(offsetof(DMA_Stream_TypeDef, PAR) == 0x08U, "DMA_SxPAR offset");
@@ -53,10 +47,12 @@ _Static_assert(PS_WORDS_USED <= MDRV_DMA_PORT_STATE_WORDS, "DMA port state too s
 #define CFG_PRIO_MASK 0x3U
 #define CFG_CHSEL_MASK 0x7U
 #define FLAG_STARTED (1U << 0U)
-/* A terminal event was detected in ISR context but EN had not cleared yet.
- * The stream is masked and contained; the terminal status is delivered on a
- * later irq_ack() call once EN reads 0 (never before: hardware may still
- * access the borrowed buffer). */
+/* A real terminal event was detected in ISR context while EN was still set.
+ * The stream is masked and contained; the terminal status is remembered here
+ * and delivered once by a later irq_ack() call when EN reads 0 (never before:
+ * hardware may still access the borrowed buffer). While deferred, irq_ack()
+ * returns false with *out_status = MDRV_ERR_TIMEOUT for the portable deferred
+ * service to retry. */
 #define FLAG_PENDING_TC (1U << 1U)
 #define FLAG_PENDING_ERR (1U << 2U)
 #define FLAG_PENDING_MASK (FLAG_PENDING_TC | FLAG_PENDING_ERR)
@@ -192,7 +188,7 @@ static uint8_t disable_stream_bounded(uint32_t ci, uint32_t s, uint32_t timeout_
 }
 
 /* RM0383 §9.5.10: DMDIS=0 enables direct mode, DMDIS=1 enables FIFO mode.
- * FTH=01 (1/4 FIFO) matches the reset value and is kept in both modes.
+ * FTH=01 (half full) matches the reset value and is kept in both modes.
  * Peripheral transfers use direct mode; direct mode is forbidden for MEM2MEM
  * (RM0383 §9.3.6), which uses FIFO mode. */
 static uint32_t fcr_value(bool mem2mem) {
@@ -385,6 +381,9 @@ void mdrv_dma_port_irq_disable(mdrv_dma_port_state_t *ps) {
     uint32_t s = 0U;
     if (ps_decode(ps, &ci, &s)) {
         mask_irq(ci, s);
+        /* Abort/deinit cancels a deferred terminal event; stop() clears the
+         * hardware flags/EN and reuse resets the marker on start. */
+        ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
     }
 }
 
@@ -405,13 +404,23 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
     return (cleared != 0U) ? MDRV_OK : MDRV_ERR_TIMEOUT;
 }
 
-/* ISR-safe terminal commit: mask the NVIC line, clear EN and flags, and only
- * report the terminal event when EN reads 0 (RM0383 §9.3.17: hardware may
- * still access the buffer while EN=1). If EN is still 1 the stream stays
- * contained (masked, flags cleared) and the terminal status is remembered in
- * *ps; a later irq_ack() call delivers it once EN reads 0. Never waits. */
-static bool terminal_if_disabled(mdrv_dma_port_state_t *ps, uint32_t ci, uint32_t s,
-                                 mdrv_status_t status, mdrv_status_t *out_status) {
+/* Deferred terminal status: TE/DME/FE always take priority over TC, whether
+ * recorded when the event was deferred or still visible in hardware. */
+static mdrv_status_t pending_status(uint32_t pending, uint32_t flags) {
+    if (((pending & FLAG_PENDING_ERR) != 0U) ||
+        ((flags & (FLAG_TEIF | FLAG_DMEIF | FLAG_FEIF)) != 0U)) {
+        return MDRV_ERR_DMA;
+    }
+    return MDRV_OK;
+}
+
+/* ISR-safe terminal commit: mask the NVIC line, clear EN and flags, and report
+ * the terminal event only when EN reads 0 (RM0383 §9.3.17: hardware may still
+ * access the buffer while EN=1). If EN is still 1, remember the terminal
+ * status in *ps and signal the deferral through *out_status so the portable
+ * deferred service retries later; never wait in ISR context. */
+static bool terminal_commit(mdrv_dma_port_state_t *ps, uint32_t ci, uint32_t s,
+                            mdrv_status_t status, mdrv_status_t *out_status) {
     volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
     mask_irq(ci, s);
     reg_clear_bits32(cr, DMA_SxCR_EN);
@@ -422,7 +431,28 @@ static bool terminal_if_disabled(mdrv_dma_port_state_t *ps, uint32_t ci, uint32_
         return true;
     }
     ps->words[PS_FLAGS] |= (status == MDRV_OK) ? FLAG_PENDING_TC : FLAG_PENDING_ERR;
+    *out_status = MDRV_ERR_TIMEOUT;
     return false;
+}
+
+/* Retry a deferred terminal event. While EN still reads 1 only EN is observed
+ * (no NVIC or flag writes, so repeated retries cannot storm the NVIC); once
+ * EN reads 0 the remembered status is delivered exactly once, with hardware
+ * TE/DME/FE flags still taking priority over TC. */
+static bool deferred_commit(mdrv_dma_port_state_t *ps, uint32_t ci, uint32_t s,
+                            uint32_t pending, mdrv_status_t *out_status) {
+    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
+    if ((reg_read32(cr) & DMA_SxCR_EN) != 0U) {
+        *out_status = MDRV_ERR_TIMEOUT;
+        return false;
+    }
+    uint32_t shift = stream_shift(s);
+    uint32_t flags = (reg_read32(status_reg(ci, s)) >> shift) & 0x3FU;
+    mdrv_status_t st = pending_status(pending, flags);
+    clear_stream_flags(ci, s);
+    ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
+    *out_status = st;
+    return true;
 }
 
 bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status) {
@@ -433,13 +463,12 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
     }
     uint32_t pending = ps->words[PS_FLAGS] & FLAG_PENDING_MASK;
     if (pending != 0U) {
-        mdrv_status_t st = ((pending & FLAG_PENDING_ERR) != 0U) ? MDRV_ERR_DMA : MDRV_OK;
-        return terminal_if_disabled(ps, ci, s, st, out_status);
+        return deferred_commit(ps, ci, s, pending, out_status);
     }
     uint32_t shift = stream_shift(s);
     uint32_t flags = (reg_read32(status_reg(ci, s)) >> shift) & 0x3FU;
     if ((flags & (FLAG_TEIF | FLAG_DMEIF | FLAG_FEIF)) != 0U) {
-        return terminal_if_disabled(ps, ci, s, MDRV_ERR_DMA, out_status);
+        return terminal_commit(ps, ci, s, MDRV_ERR_DMA, out_status);
     }
     if ((flags & FLAG_TCIF) == 0U) {
         if ((flags & FLAG_HTIF) != 0U) {
@@ -455,7 +484,7 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
     }
     /* Non-circular TC: complete only once EN reads 0; never signal buffer
      * reuse while hardware may still access it. */
-    return terminal_if_disabled(ps, ci, s, MDRV_OK, out_status);
+    return terminal_commit(ps, ci, s, MDRV_OK, out_status);
 }
 
 void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps) {
