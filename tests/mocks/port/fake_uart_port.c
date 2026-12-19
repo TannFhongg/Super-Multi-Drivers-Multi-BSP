@@ -32,6 +32,8 @@ typedef struct {
 
     uint32_t tx_stall_polls;
     uint32_t tx_stall_left;
+    bool tc_pending;
+    bool tc_cleared;
     bool sr_read_armed;
 
     bool wait_armed;
@@ -86,12 +88,15 @@ static uint32_t fake_uart_irqn(mdrv_uart_id_t id) {
 
 static uint32_t default_clock_hz(mdrv_uart_id_t id) {
 #if defined(MDRV_FAMILY_F1)
+    /* boards/bluepill/board_config.h: APB2 72 MHz (USART1), APB1 36 MHz (USART2/3). */
     return (id == MDRV_UART1) ? 72000000U : 36000000U;
 #elif defined(MDRV_FAMILY_F4)
-    return (id == MDRV_UART2) ? 48000000U : 96000000U;
+    /* boards/blackpill/board_config.h: APB2 100 MHz (USART1/6), APB1 50 MHz (USART2). */
+    return (id == MDRV_UART2) ? 50000000U : 100000000U;
 #else
+    /* boards/h743vit6/board_config.h: APB1/APB2 120 MHz (USART1-3/6, UART4/5/7/8). */
     (void)id;
-    return 100000000U;
+    return 120000000U;
 #endif
 }
 
@@ -100,6 +105,15 @@ static void refresh_flags(fake_uart_slot_t *slot) {
         slot->stats.status_flags &= ~(MDRV_UART_PSTAT_TXE | MDRV_UART_PSTAT_TC);
     } else {
         slot->stats.status_flags |= MDRV_UART_PSTAT_TXE;
+        if (slot->tc_pending) {
+            slot->tc_pending = false;
+            slot->tc_cleared = false;
+            slot->stats.status_flags |= MDRV_UART_PSTAT_TC;
+        } else if (slot->tc_cleared) {
+            slot->stats.status_flags &= ~MDRV_UART_PSTAT_TC;
+        } else {
+            slot->stats.status_flags |= MDRV_UART_PSTAT_TC;
+        }
     }
     if (slot->stats.rx_count > 0U) {
         slot->stats.status_flags |=
@@ -329,6 +343,8 @@ mdrv_status_t mdrv_uart_port_init(mdrv_uart_port_state_t *ps, mdrv_uart_id_t id,
     slot->rx_head = 0U;
     slot->rx_tail = 0U;
     slot->tx_stall_left = 0U;
+    slot->tc_pending = false;
+    slot->tc_cleared = false;
     slot->sr_read_armed = false;
     slot->wait_armed = false;
     slot->stats.init_calls++;
@@ -470,10 +486,14 @@ void mdrv_uart_port_tx_put(mdrv_uart_port_state_t *ps, uint32_t data) {
     if (slot->stats.loopback) {
         (void)rx_push(slot, byte, 0U);
     }
+    slot->tc_cleared = false;
     if (slot->tx_stall_polls > 0U) {
         slot->tx_stall_left = slot->tx_stall_polls;
+        slot->tc_pending = true;
         slot->stats.status_flags &= ~(MDRV_UART_PSTAT_TXE | MDRV_UART_PSTAT_TC);
     } else {
+        slot->tx_stall_left = 0U;
+        slot->tc_pending = false;
         slot->stats.status_flags |= MDRV_UART_PSTAT_TXE | MDRV_UART_PSTAT_TC;
     }
     refresh_flags(slot);
@@ -490,12 +510,16 @@ void mdrv_uart_port_clear_flags(mdrv_uart_port_state_t *ps, uint32_t mask) {
 #if defined(MDRV_FAMILY_H7)
     /* USART v2 (RM0433 §48.8.11): ICR clears only the requested bits. */
     slot->stats.status_flags &= ~clr;
+    if ((clr & MDRV_UART_PSTAT_TC) != 0U) {
+        slot->tc_cleared = true;
+    }
 #else
     /* USART v1 (RM0008 §27.6.1): SR->DR clears all error/idle flags together; TC is rc_w0. */
     if ((clr & FAKE_UART_ERR_MASK) != 0U) {
         slot->stats.status_flags &= ~FAKE_UART_ERR_MASK;
     }
     if ((clr & MDRV_UART_PSTAT_TC) != 0U) {
+        slot->tc_cleared = true;
         slot->stats.status_flags &= ~MDRV_UART_PSTAT_TC;
     }
 #endif

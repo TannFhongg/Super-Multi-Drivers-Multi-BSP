@@ -46,7 +46,19 @@ static void test_fake_uart_ids_formats_and_clocks(void) {
                             mdrv_uart_port_init(&ps, MDRV_UART1, &cfg, &baud));
 
     cfg.format = MDRV_UART_FMT_8N1;
-    MDRV_TEST_ASSERT_TRUE(mdrv_uart_port_clock_hz(MDRV_UART1) > 0U);
+#if defined(MDRV_FAMILY_F1)
+    MDRV_TEST_ASSERT_EQ_U32(72000000U, mdrv_uart_port_clock_hz(MDRV_UART1));
+    MDRV_TEST_ASSERT_EQ_U32(36000000U, mdrv_uart_port_clock_hz(MDRV_UART2));
+    MDRV_TEST_ASSERT_EQ_U32(36000000U, mdrv_uart_port_clock_hz(MDRV_UART3));
+#elif defined(MDRV_FAMILY_F4)
+    MDRV_TEST_ASSERT_EQ_U32(100000000U, mdrv_uart_port_clock_hz(MDRV_UART1));
+    MDRV_TEST_ASSERT_EQ_U32(50000000U, mdrv_uart_port_clock_hz(MDRV_UART2));
+    MDRV_TEST_ASSERT_EQ_U32(100000000U, mdrv_uart_port_clock_hz(MDRV_UART6));
+#else
+    MDRV_TEST_ASSERT_EQ_U32(120000000U, mdrv_uart_port_clock_hz(MDRV_UART1));
+    MDRV_TEST_ASSERT_EQ_U32(120000000U, mdrv_uart_port_clock_hz(MDRV_UART4));
+    MDRV_TEST_ASSERT_EQ_U32(120000000U, mdrv_uart_port_clock_hz(MDRV_UART8));
+#endif
     MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_set_clock_hz(MDRV_UART1, 50000000U));
     MDRV_TEST_ASSERT_EQ_U32(50000000U, mdrv_uart_port_clock_hz(MDRV_UART1));
 
@@ -121,11 +133,36 @@ static void test_fake_uart_loopback_errors_irq_and_stall(void) {
     MDRV_TEST_ASSERT_EQ_U32(4U, mdrv_test_tick_get_ms());
     MDRV_TEST_ASSERT_TRUE(((uint32_t)g_uart_cb.last_status & MDRV_UART_PSTAT_IDLE) != 0U);
 
-    /* TX stall polls keep TXE cleared deterministically */
+    /* TX stall polls keep TXE and TC cleared, then raise both TXE and TC deterministically */
     MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_set_tx_stall_polls(MDRV_UART1, 2U));
     mdrv_uart_port_tx_put(&g_uart_ps, 0x33U);
-    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_uart_port_status(&g_uart_ps) & MDRV_UART_PSTAT_TXE);
-    MDRV_TEST_ASSERT_TRUE((mdrv_uart_port_status(&g_uart_ps) & MDRV_UART_PSTAT_TXE) != 0U);
+    uint32_t st_stall = mdrv_uart_port_status(&g_uart_ps);
+    MDRV_TEST_ASSERT_EQ_U32(0U, st_stall & (MDRV_UART_PSTAT_TXE | MDRV_UART_PSTAT_TC));
+    uint32_t st_done = mdrv_uart_port_status(&g_uart_ps);
+    MDRV_TEST_ASSERT_TRUE((st_done & MDRV_UART_PSTAT_TXE) != 0U);
+    MDRV_TEST_ASSERT_TRUE((st_done & MDRV_UART_PSTAT_TC) != 0U);
+
+    /* Explicit TC clear stays sticky across status polls until next TX completes */
+    mdrv_uart_port_clear_flags(&g_uart_ps, MDRV_UART_PSTAT_TC);
+    for (uint32_t i = 0U; i < 3U; i++) {
+        uint32_t st_chk = mdrv_uart_port_status(&g_uart_ps);
+        MDRV_TEST_ASSERT_TRUE((st_chk & MDRV_UART_PSTAT_TXE) != 0U);
+        MDRV_TEST_ASSERT_EQ_U32(0U, st_chk & MDRV_UART_PSTAT_TC);
+    }
+
+    /* New stalled TX clears sticky TC suppression once its completion arrives */
+    mdrv_uart_port_tx_put(&g_uart_ps, 0x44U);
+    MDRV_TEST_ASSERT_EQ_U32(
+        0U, mdrv_uart_port_status(&g_uart_ps) & (MDRV_UART_PSTAT_TXE | MDRV_UART_PSTAT_TC));
+    mdrv_uart_port_clear_flags(&g_uart_ps, MDRV_UART_PSTAT_TC);
+    MDRV_TEST_ASSERT_TRUE((mdrv_uart_port_status(&g_uart_ps) & MDRV_UART_PSTAT_TC) != 0U);
+
+    /* Instant TX completion also restores TC after sticky clear */
+    mdrv_uart_port_clear_flags(&g_uart_ps, MDRV_UART_PSTAT_TC);
+    MDRV_TEST_ASSERT_EQ_U32(0U, mdrv_uart_port_status(&g_uart_ps) & MDRV_UART_PSTAT_TC);
+    MDRV_TEST_ASSERT_TRUE(mdrv_fake_uart_set_tx_stall_polls(MDRV_UART1, 0U));
+    mdrv_uart_port_tx_put(&g_uart_ps, 0x55U);
+    MDRV_TEST_ASSERT_TRUE((mdrv_uart_port_status(&g_uart_ps) & MDRV_UART_PSTAT_TC) != 0U);
 
     mdrv_uart_port_irq_enable(&g_uart_ps, false);
     mdrv_fake_uart_tx_clear(MDRV_UART1);
