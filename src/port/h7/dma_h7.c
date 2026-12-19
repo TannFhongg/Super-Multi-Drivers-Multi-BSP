@@ -32,11 +32,6 @@
 #include "port/common/reg.h"
 #include "port/common/rcc_periph.h"
 
-/* Declared by the A2 port contract snapshot; the portable header update is
- * owned by A1. Declared locally so this backend builds with
- * -Wmissing-prototypes until that header change lands. */
-void mdrv_dma_port_clock_release(uint32_t ctrl_index);
-
 _Static_assert(offsetof(DMA_Stream_TypeDef, CR) == 0x00U, "DMA_SxCR offset");
 _Static_assert(offsetof(DMA_Stream_TypeDef, NDTR) == 0x04U, "DMA_SxNDTR offset");
 _Static_assert(offsetof(DMA_Stream_TypeDef, PAR) == 0x08U, "DMA_SxPAR offset");
@@ -58,6 +53,13 @@ enum { PS_MAGIC = 0, PS_CTRL, PS_STREAM, PS_CFG, PS_FLAGS, PS_WORDS_USED };
 #define CFG_PRIO_MASK 0x3UL
 #define CFG_REQ_MASK 0x7FUL
 #define FLAG_STARTED (1UL << 0U)
+/* A terminal event was detected in ISR context but EN had not yet cleared.
+ * The stream is masked and contained; the terminal status is delivered on a
+ * later irq_ack() call once EN is observed 0 (never before: the buffer may
+ * still be accessed by hardware). */
+#define FLAG_PENDING_TC (1UL << 1U)
+#define FLAG_PENDING_ERR (1UL << 2U)
+#define FLAG_PENDING_MASK (FLAG_PENDING_TC | FLAG_PENDING_ERR)
 
 /* Short bounded internal wait for EN=0 before init/start reprogramming. */
 #define DMA_EN_CLEAR_TIMEOUT_MS 10U
@@ -347,7 +349,7 @@ mdrv_status_t mdrv_dma_port_start(mdrv_dma_port_state_t *ps, mdrv_dma_dir_t dir,
     reg_write32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)),
                 cr_value(cfg, dir, circular, req));
     nvic_enable_irq(stream_irqn(ci, s));
-    ps->words[PS_FLAGS] |= FLAG_STARTED;
+    ps->words[PS_FLAGS] = FLAG_STARTED;
     reg_set_bits32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), DMA_SxCR_EN);
     return MDRV_OK;
 }
@@ -375,20 +377,43 @@ mdrv_status_t mdrv_dma_port_stop(mdrv_dma_port_state_t *ps, uint32_t timeout_ms)
     return (cleared != 0U) ? MDRV_OK : MDRV_ERR_TIMEOUT;
 }
 
+/* ISR-safe terminal commit: mask the NVIC line, clear EN and flags, and only
+ * report a terminal event when EN is observed 0 (RM0433 §15.3.17: the stream
+ * must be disabled before the buffer can be reused). If EN is still 1 the
+ * stream is contained (masked, flags cleared) and the terminal status is
+ * remembered in *ps; a later irq_ack() delivers it once EN reads 0. Never
+ * waits or retries in a loop here. */
+static bool terminal_if_disabled(mdrv_dma_port_state_t *ps, uint32_t ci, uint32_t s,
+                                 mdrv_status_t status, mdrv_status_t *out_status) {
+    volatile uint32_t *cr = st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR));
+    mask_irq(ci, s);
+    reg_clear_bits32(cr, DMA_SxCR_EN);
+    clear_stream_flags(ci, s);
+    if ((reg_read32(cr) & DMA_SxCR_EN) == 0U) {
+        ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
+        *out_status = status;
+        return true;
+    }
+    ps->words[PS_FLAGS] &= ~FLAG_PENDING_MASK;
+    ps->words[PS_FLAGS] |= (status == MDRV_OK) ? FLAG_PENDING_TC : FLAG_PENDING_ERR;
+    return false;
+}
+
 bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status) {
     uint32_t ci = 0U;
     uint32_t s = 0U;
     if ((out_status == NULL) || !ps_decode(ps, &ci, &s)) {
         return false;
     }
+    uint32_t pending = ps->words[PS_FLAGS] & FLAG_PENDING_MASK;
+    if (pending != 0U) {
+        mdrv_status_t st = ((pending & FLAG_PENDING_ERR) != 0U) ? MDRV_ERR_DMA : MDRV_OK;
+        return terminal_if_disabled(ps, ci, s, st, out_status);
+    }
     uint32_t shift = stream_shift(s);
     uint32_t flags = (reg_read32(status_reg(ci, s)) >> shift) & 0x3FU;
     if ((flags & (FLAG_TEIF | FLAG_DMEIF | FLAG_FEIF)) != 0U) {
-        mask_irq(ci, s);
-        reg_clear_bits32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), DMA_SxCR_EN);
-        clear_stream_flags(ci, s);
-        *out_status = MDRV_ERR_DMA;
-        return true;
+        return terminal_if_disabled(ps, ci, s, MDRV_ERR_DMA, out_status);
     }
     if ((flags & FLAG_TCIF) == 0U) {
         if ((flags & FLAG_HTIF) != 0U) {
@@ -402,12 +427,8 @@ bool mdrv_dma_port_irq_ack(mdrv_dma_port_state_t *ps, mdrv_status_t *out_status)
         clear_stream_flags(ci, s);
         return false;
     }
-    /* Non-circular TC: mask IRQ, make sure EN is clear and clear flags. */
-    mask_irq(ci, s);
-    reg_clear_bits32(st_reg(ci, s, offsetof(DMA_Stream_TypeDef, CR)), DMA_SxCR_EN);
-    clear_stream_flags(ci, s);
-    *out_status = MDRV_OK;
-    return true;
+    /* Non-circular TC: complete only once EN is observed 0. */
+    return terminal_if_disabled(ps, ci, s, MDRV_OK, out_status);
 }
 
 void mdrv_dma_port_wait_poll(mdrv_dma_port_state_t *ps) {
