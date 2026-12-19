@@ -1,6 +1,6 @@
 # Biên bản nghiệm thu P0 · 19/12/2026
 
-**Đạt nghiệm thu P0 trong phạm vi build và test cục bộ đã thống nhất.** Bản `2fdf614` trên nhánh `integration/p0` đạt **37/37 bước** khi chạy `python tools/quality_gate.py --preset ci --json`. API v0.1 đã chốt tại `e2bb573`. **P1 chưa triển khai và chờ bạn phê duyệt.**
+**P0 đạt kiểm tra cục bộ. Đang xác minh clock trên BlackPill và DevEBox H743.** Bản `2fdf614` trên nhánh `integration/p0` đạt **37/37 bước** khi chạy `python tools/quality_gate.py --preset ci --json`. API v0.1 đã chốt tại `e2bb573`. **P1 chưa triển khai và chờ bạn phê duyệt.**
 
 ## Kết quả kiểm tra
 
@@ -16,7 +16,7 @@
 
 ## Phần còn thiếu và rủi ro
 
-- **Cả ba board đều `UNTESTED-HW`.** Đã sửa điều kiện chuyển PLL và xác nhận HSI trước khi hạ độ trễ Flash. Hàm chờ đạt 512/512 ca mô phỏng trên mỗi board. Cần đối chiếu [biến thể board, HSE và chân LED](docs/adr/ADR-0010-board-identity-assumptions.md), đo clock, SysTick và chu kỳ LED trên thiết bị thật.
+- **Phản hồi phần cứng của người dùng** — BluePill đạt các bước đã thử. BlackPill và DevEBox H743 được báo đang dùng HSI. Cần đọc giá trị RCC_CR, SWS, PLLSRC và SysTick LOAD trên cùng lần chạy để xác nhận. Đang rà soát thứ tự chờ VOSRDY trên F411. H743 thực tế là DevEBox, khác [giả định WeAct](docs/adr/ADR-0010-board-identity-assumptions.md), cần xác minh revision, HSE, nguồn và LED. Chưa gắn nhãn HIL-OK khi thiếu log theo commit.
 - **Phạm vi API** — [Bảng review](docs/design/api-review-checklist.md) bao gồm 5 ngoại vi × 11 tiêu chí. [ADR-0008](docs/adr/ADR-0008-can-scope-v01.md) chốt CAN Classic trên F1 và H7, tắt CAN trên F411. Các driver ngoại vi mới có hợp đồng API và tài liệu nền. Hành vi truyền nhận, timeout, ngắt và DMA cần kiểm chứng khi triển khai.
 - **Giới hạn kiểm tra** — Theo phạm vi cục bộ, chưa chạy Docker hoặc CI từ xa. Chưa có kết quả clang-tidy, clang-format, cppcheck, Doxygen, lizard hay gcovr. MinGW hiện tại chưa chạy được ASan/UBSan.
 
